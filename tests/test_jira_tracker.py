@@ -49,11 +49,15 @@ def tracker(handler, **setting_overrides) -> JiraTracker:
 
 def test_search_pages_map_statuses_and_drop_an_older_resolution():
     bodies: list[dict] = []
+    field_calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.extensions["timeout"]["read"] == 20.0
         assert request.headers["authorization"].startswith("Basic ")
         assert TOKEN not in str(request.url)
+        if request.url.path == "/rest/api/3/field":
+            field_calls["n"] += 1
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
         assert request.url.path == "/rest/api/3/search/jql"
         body = json.loads(request.content)
         bodies.append(body)
@@ -89,6 +93,8 @@ def test_search_pages_map_statuses_and_drop_an_older_resolution():
     assert 'project = "PORTAL"' in bodies[0]["jql"]
     assert bodies[1]["nextPageToken"] == "page-2-token"
     assert "nextPageToken" not in bodies[0]
+    assert field_calls["n"] == 1
+    assert bodies[0]["fieldsByKeys"] is False
     assert bodies[0]["fields"] == [
         "summary",
         "status",
@@ -96,7 +102,7 @@ def test_search_pages_map_statuses_and_drop_an_older_resolution():
         "duedate",
         "resolutiondate",
         "updated",
-        "flagged",
+        "customfield_10021",
     ]
     assert TOKEN not in json.dumps(bodies)
 
@@ -117,6 +123,8 @@ def test_list_projects_reads_the_saved_project():
 
 def test_an_unmapped_category_matches_the_demo_error():
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
         return httpx.Response(200, json=fixture("search_unmapped.json"))
 
     with pytest.raises(ValueError, match="No status mapping for 'Mystery' on PORTAL-99"):
@@ -157,6 +165,8 @@ def test_rate_limit_is_retried_once_then_fails():
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
         calls["n"] += 1
         return httpx.Response(
             429,
@@ -175,6 +185,8 @@ def test_one_rate_limit_then_the_saved_page_succeeds():
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
         calls["n"] += 1
         if calls["n"] == 1:
             return httpx.Response(
@@ -192,6 +204,8 @@ def test_one_rate_limit_then_the_saved_page_succeeds():
 
 def test_blocked_status_names_come_from_settings():
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
         issue = fixture("search_unmapped.json")
         issue["issues"][0]["fields"]["status"] = {
             "name": "Waiting",
@@ -211,6 +225,30 @@ def test_blocked_statuses_default_to_blocked():
     assert load_settings({}).blocked_statuses == ("Blocked",)
     custom = load_settings({"JIRA_BLOCKED_STATUSES": "Blocked, Waiting"})
     assert custom.blocked_statuses == ("Blocked", "Waiting")
+
+
+def test_flagged_field_is_resolved_once_and_is_optional(caplog):
+    field_calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            field_calls["n"] += 1
+            return httpx.Response(200, json=fixture("field_without_flagged.json"))
+        body = json.loads(request.content)
+        assert "customfield_10021" not in body["fields"]
+        return httpx.Response(200, json=fixture("search_blocked_by_name.json"))
+
+    client = tracker(handler)
+    caplog.set_level("INFO")
+    first = client.list_work_items("PORTAL", PERIOD, as_of=AS_OF)
+    second = client.list_work_items("PORTAL", PERIOD, as_of=AS_OF)
+    by_key = {item.key: item for item in second}
+
+    assert field_calls["n"] == 1
+    assert first[0].state is WorkState.BLOCKED
+    assert by_key["PORTAL-30"].state is WorkState.IN_PROGRESS
+    assert "no field named Flagged" in caplog.text
+    assert TOKEN not in caplog.text
 
 
 def test_a_timeout_does_not_include_the_transport_message():

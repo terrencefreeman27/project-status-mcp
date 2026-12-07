@@ -13,6 +13,7 @@ Auth is HTTP basic: the account email and the API token. Every request
 has a timeout. This module does not log the token or response bodies.
 """
 
+import logging
 import time
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -24,17 +25,17 @@ from project_status.domain.models import Period, Project, WorkItem, WorkState
 from project_status.domain.snapshot import local_date
 from project_status.errors import ConfigError, ProjectNotFound, UpstreamError
 
-# Field keys requested on every search. `fieldsByKeys` asks Jira to read
-# these names instead of site-specific custom-field ids. `flagged` is the
-# usual key for the Flagged field; confirm it on the real site.
-_FIELDS = (
+logger = logging.getLogger(__name__)
+
+# Stable field keys. The Flagged field is a custom field whose id differs
+# by site, so it is resolved once from GET /rest/api/3/field and then added.
+_BASE_FIELDS = (
     "summary",
     "status",
     "assignee",
     "duedate",
     "resolutiondate",
     "updated",
-    "flagged",
 )
 
 _CATEGORY_TO_STATE = {
@@ -81,6 +82,8 @@ class JiraTracker:
         self._auth = httpx.BasicAuth(email, token)
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=self._timeout)
+        self._flag_ready = False
+        self._flag_id: str | None = None
 
     def close(self) -> None:
         if self._owns_client:
@@ -91,7 +94,9 @@ class JiraTracker:
         projects: list[Project] = []
         for key in self._project_keys:
             payload = self._get_json(f"/rest/api/3/project/{_path_key(key)}")
-            name = payload.get("name") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                raise UpstreamError("Jira", 200)
+            name = payload.get("name")
             projects.append(
                 Project(
                     key=key,
@@ -113,8 +118,9 @@ class JiraTracker:
             raise ProjectNotFound(
                 f"No project {project_key}. Use list_projects to see the keys."
             )
+        flagged_id = self._flagged_field_id()
         items: list[WorkItem] = []
-        for issue in self._search(_jql(project_key, period)):
+        for issue in self._search(_jql(project_key, period), flagged_id):
             item = _work_item(
                 issue,
                 project_key=project_key,
@@ -122,6 +128,7 @@ class JiraTracker:
                 zone=self._zone,
                 blocked=self._blocked,
                 as_of=as_of,
+                flagged_id=flagged_id,
             )
             if item.state is WorkState.DONE and not period.contains(
                 local_date(item.updated_at, self._zone)
@@ -130,7 +137,23 @@ class JiraTracker:
             items.append(item)
         return items
 
-    def _search(self, jql: str) -> list[dict]:
+    def _flagged_field_id(self) -> str | None:
+        """The custom-field id whose name is Flagged, looked up once."""
+        if self._flag_ready:
+            return self._flag_id
+        payload = self._json(self._send("GET", "/rest/api/3/field"))
+        self._flag_id = _find_flagged_field(payload)
+        self._flag_ready = True
+        if self._flag_id is None:
+            logger.info(
+                "Jira has no field named Flagged. Status-name blocking still applies."
+            )
+        return self._flag_id
+
+    def _search(self, jql: str, flagged_id: str | None) -> list[dict]:
+        fields = list(_BASE_FIELDS)
+        if flagged_id:
+            fields.append(flagged_id)
         issues: list[dict] = []
         token: str | None = None
         seen: set[str] = set()
@@ -138,8 +161,10 @@ class JiraTracker:
             body: dict = {
                 "jql": jql,
                 "maxResults": 50,
-                "fields": list(_FIELDS),
-                "fieldsByKeys": True,
+                "fields": fields,
+                # Ids, not keys. System fields use the same string for both.
+                # Flagged is a site-specific id such as customfield_10021.
+                "fieldsByKeys": False,
             }
             if token:
                 body["nextPageToken"] = token
@@ -160,7 +185,10 @@ class JiraTracker:
         return self._json(self._send("GET", path))
 
     def _post_json(self, path: str, body: dict) -> dict:
-        return self._json(self._send("POST", path, json_body=body))
+        payload = self._json(self._send("POST", path, json_body=body))
+        if not isinstance(payload, dict):
+            raise UpstreamError("Jira", 200)
+        return payload
 
     def _send(self, method: str, path: str, *, json_body: dict | None = None) -> httpx.Response:
         response = self._once(method, path, json_body)
@@ -187,14 +215,11 @@ class JiraTracker:
         except httpx.HTTPError:
             raise UpstreamError("Jira", 503) from None
 
-    def _json(self, response: httpx.Response) -> dict:
+    def _json(self, response: httpx.Response) -> object:
         try:
-            payload = response.json()
+            return response.json()
         except ValueError:
             raise UpstreamError("Jira", response.status_code) from None
-        if not isinstance(payload, dict):
-            raise UpstreamError("Jira", response.status_code)
-        return payload
 
     def _raise_for_status(self, response: httpx.Response) -> None:
         code = response.status_code
@@ -237,6 +262,24 @@ def _retry_after_seconds(response: httpx.Response) -> float:
     return seconds
 
 
+def _find_flagged_field(payload: object) -> str | None:
+    if not isinstance(payload, list):
+        return None
+    for field in payload:
+        if not isinstance(field, dict):
+            continue
+        name = field.get("name")
+        field_id = field.get("id")
+        if (
+            isinstance(name, str)
+            and name.casefold() == "flagged"
+            and isinstance(field_id, str)
+            and field_id
+        ):
+            return field_id
+    return None
+
+
 def _work_item(
     issue: dict,
     *,
@@ -245,12 +288,13 @@ def _work_item(
     zone: ZoneInfo,
     blocked: set[str],
     as_of: datetime,
+    flagged_id: str | None,
 ) -> WorkItem:
     fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
     key = issue.get("key")
     if not isinstance(key, str) or not key:
         raise ValueError("No status mapping for a Jira issue that has no key.")
-    state, reason = _state(fields, key, blocked)
+    state, reason = _state(fields, key, blocked, flagged_id)
     resolved = _parse_moment(fields.get("resolutiondate"), zone)
     updated = _parse_moment(fields.get("updated"), zone)
     if state is WorkState.DONE and resolved is not None:
@@ -274,14 +318,17 @@ def _work_item(
     )
 
 
-def _state(fields: dict, key: str, blocked: set[str]) -> tuple[WorkState, str | None]:
+def _state(
+    fields: dict, key: str, blocked: set[str], flagged_id: str | None
+) -> tuple[WorkState, str | None]:
     status = fields.get("status") if isinstance(fields.get("status"), dict) else {}
     name = status.get("name") if isinstance(status.get("name"), str) else ""
     category_raw = status.get("statusCategory")
     category = ""
     if isinstance(category_raw, dict) and isinstance(category_raw.get("key"), str):
         category = category_raw["key"].casefold()
-    flagged, flag_reason = _flag(fields.get("flagged"))
+    raw_flag = fields.get(flagged_id) if flagged_id else None
+    flagged, flag_reason = _flag(raw_flag)
     if name.casefold() in blocked or flagged:
         return WorkState.BLOCKED, flag_reason
     mapped = _CATEGORY_TO_STATE.get(category)

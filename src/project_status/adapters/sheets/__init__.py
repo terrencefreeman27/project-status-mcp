@@ -1,4 +1,5 @@
-"""Google Sheets implementation of the status-log port.
+"""Google Sheets implementation of the status-log port."""
 
-No client code in this step.
-"""
+from project_status.adapters.sheets.status_log import SheetsStatusLog
+
+__all__ = ["SheetsStatusLog"]

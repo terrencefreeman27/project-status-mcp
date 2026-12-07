@@ -218,9 +218,9 @@ The ports are `Tracker`, `StatusLog`, and `Chat` (`src/project_status/ports/`). 
 
 `Chat.destination_id()` is the channel id. `Chat.post(message)` posts `message.text` only when `message.channel_id` matches. Same mismatch rule. The receipt is short and safe to show, such as a message id.
 
-The demo package implements the three ports in memory. The Jira package implements the tracker port against Jira Cloud `POST /rest/api/3/search/jql` (enhanced search, `nextPageToken` pages). Sheets and Slack are still empty.
+The demo package implements the three ports in memory. The Jira package implements the tracker port against Jira Cloud `POST /rest/api/3/search/jql` (enhanced search, `nextPageToken` pages). The Sheets package implements the status-log port against Sheets v4. Slack is still empty.
 
-The Jira adapter maps `statusCategory.key` (`new`, `indeterminate`, `done`) and treats a status name in `JIRA_BLOCKED_STATUSES` or a flagged issue as blocked. Done-in-period follows `resolutiondate`. The Sheets adapter will append `status_log_cells` under `STATUS_LOG_HEADERS` and will not format dates itself. The Slack adapter will post the stored text and will not wrap it in another template.
+The Jira adapter maps `statusCategory.key` (`new`, `indeterminate`, `done`) and treats a status name in `JIRA_BLOCKED_STATUSES` or a flagged issue as blocked. The Flagged field id is resolved once from `GET /rest/api/3/field`. Done-in-period follows `resolutiondate`. The Sheets adapter appends `status_log_cells` to the `SHEETS_TAB_NAME` tab with `valueInputOption=RAW`. The Slack adapter will post the stored text and will not wrap it in another template.
 
 ## Preview and approve
 
@@ -299,10 +299,11 @@ Input that fails the schema (a bad date, a note that is too long once it is a to
 | `JIRA_BLOCKED_STATUSES` | `Blocked` | Optional comma-separated status names that mean blocked. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | empty | Path to the service-account JSON. The JSON is not pasted into the environment. |
 | `SHEETS_SPREADSHEET_ID` | empty | The one spreadsheet. |
+| `SHEETS_TAB_NAME` | `Status Log` | Optional tab that receives the rows. |
 | `SLACK_BOT_TOKEN` | empty | Bot token. |
 | `SLACK_CHANNEL_ID` | empty | The one channel. |
 
-Empty strings count as missing. Live mode checks every Jira, Sheets, and Slack variable before any adapter is constructed and before any network call. One error lists every problem, each by variable name: missing values, a Jira URL that is not `https`, an email that does not look like an email, duplicate project keys, a Slack token that does not start with `xoxb-`, and a Google credential path that is missing or not a JSON object. The error never includes the value. Demo mode does not run these checks, so stray live values are ignored. `repr(Settings)` prints `set` or `missing` for the URL, the email, both tokens, and the service-account path. It does not print their values. Do not log `Settings`, `os.environ`, or request headers. A complete live configuration still stops until the Jira, Sheets, and Slack adapters exist.
+Empty strings count as missing. Live mode checks every Jira, Sheets, and Slack variable before any adapter is constructed and before any network call. One error lists every problem, each by variable name: missing values, a Jira URL that is not `https`, an email that does not look like an email, duplicate project keys, a Slack token that does not start with `xoxb-`, and a Google credential path that is missing or not a JSON object. The error never includes the value. Demo mode does not run these checks, so stray live values are ignored. `repr(Settings)` prints `set` or `missing` for the URL, the email, both tokens, and the service-account path. It does not print their values. Do not log `Settings`, `os.environ`, or request headers. `JIRA_BLOCKED_STATUSES` and `SHEETS_TAB_NAME` are optional. A complete live configuration builds the Jira tracker and the Sheets log, then still stops because the Slack adapter does not exist yet.
 
 The service-account file is the Google credential. The spreadsheet is shared with that account. One spreadsheet and one channel are bound when the app is built. The plan records those ids so confirm can refuse if the process in front of it is bound to something else.
 
@@ -310,7 +311,7 @@ The service-account file is the Google credential. The spreadsheet is shared wit
 
 ## Demo mode
 
-`STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, startup still stops until the live adapters exist. No network. Confirm still goes through a real preview token, so the habit matches live mode.
+`STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, it builds the Jira tracker and the Sheets log, then stops because Slack is not connected. No network. Confirm still goes through a real preview token, so the habit matches live mode.
 
 Sample dates are offsets from the clock and timezone passed into `DemoTracker`, not hard-coded calendar days, so "done this week" still falls in the current week next month. The adapter does not call `datetime.now`.
 
@@ -343,7 +344,7 @@ Each step is a reviewable change. Later steps should not start early.
 7. **Preview and confirm (done).** `preview_status_update` and `confirm_action` are registered. Tests go through an in-process MCP client: confirm sends the stored text after the demo data has changed and does not re-read the tracker; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `release` runs only when no write was attempted.
 8. **Startup and `.env` (done).** The process entry loads settings, checks every live variable before any network call, and refuses to build live adapters until they exist. A sentinel secret in a temp `.env` never appears in the error, `repr`, logs, or tool results.
 9. **Jira (done).** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
-10. **Sheets.** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id before sending. Fixture test, no live sheet.
+10. **Sheets (done).** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id and header before sending. Fixture test, no live sheet.
 11. **Slack.** Chat implementation that posts the stored text and checks the channel before sending. Fixture test.
 12. **Live wiring and the README.** `build_app` connects the three live adapters. README covers setup, a 60-second demo script, and the timing protocol. The demo script is demo mode, then a live dry run only if credentials are present. No measured timing numbers in that change.
 

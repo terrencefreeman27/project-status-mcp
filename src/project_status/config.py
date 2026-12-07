@@ -38,6 +38,7 @@ class Settings:
     slack_bot_token: str | None
     slack_channel_id: str | None
     blocked_statuses: tuple[str, ...] = ("Blocked",)
+    sheets_tab_name: str = "Status Log"
 
     def __repr__(self) -> str:
         return (
@@ -53,7 +54,8 @@ class Settings:
             f"sheets_spreadsheet_id={self.sheets_spreadsheet_id!r}, "
             f"slack_bot_token={_presence(self.slack_bot_token)}, "
             f"slack_channel_id={self.slack_channel_id!r}, "
-            f"blocked_statuses={self.blocked_statuses!r})"
+            f"blocked_statuses={self.blocked_statuses!r}, "
+            f"sheets_tab_name={self.sheets_tab_name!r})"
         )
 
 
@@ -86,6 +88,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         slack_bot_token=_clean(source, "SLACK_BOT_TOKEN"),
         slack_channel_id=_clean(source, "SLACK_CHANNEL_ID"),
         blocked_statuses=_blocked_statuses(source),
+        sheets_tab_name=_tab_name(source),
     )
     if settings.mode is Mode.LIVE:
         require_live_settings(settings)
@@ -200,6 +203,10 @@ def _ttl(source: Mapping[str, str]) -> int:
     if ttl <= 0:
         raise ConfigError("STATUS_APPROVAL_TTL_SECONDS must be greater than zero.")
     return ttl
+
+
+def _tab_name(source: Mapping[str, str]) -> str:
+    return _clean(source, "SHEETS_TAB_NAME") or "Status Log"
 
 
 def _blocked_statuses(source: Mapping[str, str]) -> tuple[str, ...]:

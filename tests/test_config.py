@@ -25,7 +25,17 @@ def test_default_mode_is_demo_and_ignores_the_process_environment(monkeypatch):
     assert settings.approval_ttl_seconds == 1800
     assert settings.timezone.key == "UTC"
     assert settings.jira_api_token is None
+    assert settings.sheets_tab_name == "Status Log"
     assert SECRET not in repr(settings)
+
+
+def test_sheets_tab_name_can_be_set_and_blank_uses_the_default():
+    named = load_settings({"SHEETS_TAB_NAME": "Weekly"})
+    blank = load_settings({"SHEETS_TAB_NAME": "   "})
+
+    assert named.sheets_tab_name == "Weekly"
+    assert blank.sheets_tab_name == "Status Log"
+    assert "Weekly" in repr(named)
 
 
 def test_live_mode_names_missing_variables_and_hides_secrets():
@@ -134,7 +144,9 @@ def test_live_mode_reports_every_problem_in_one_error(tmp_path: Path):
     assert "xoxp-" not in message
 
 
-def test_complete_live_settings_stop_before_missing_adapters(tmp_path: Path):
+def test_complete_live_settings_stop_before_missing_adapters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     credential = tmp_path / "service-account.json"
     credential.write_text(
         '{"type": "service_account", "private_key": "' + SECRET + '"}',
@@ -154,9 +166,27 @@ def test_complete_live_settings_stop_before_missing_adapters(tmp_path: Path):
         }
     )
 
-    with pytest.raises(ConfigError, match="not wired yet") as caught:
+    order: list[str] = []
+    from project_status import wiring
+
+    real_jira = wiring.JiraTracker
+    real_sheets = wiring.SheetsStatusLog
+
+    def track_jira(resolved, **kwargs):
+        order.append("jira")
+        return real_jira(resolved, **kwargs)
+
+    def track_sheets(resolved, **kwargs):
+        order.append("sheets")
+        return real_sheets(resolved, **kwargs)
+
+    monkeypatch.setattr(wiring, "JiraTracker", track_jira)
+    monkeypatch.setattr(wiring, "SheetsStatusLog", track_sheets)
+
+    with pytest.raises(ConfigError, match="Slack adapter is not wired yet") as caught:
         build_app(settings)
 
+    assert order == ["jira", "sheets"]
     assert SECRET not in str(caught.value)
     assert SECRET not in repr(settings)
 
@@ -277,6 +307,7 @@ def test_env_example_lists_every_variable_once():
         "JIRA_BLOCKED_STATUSES",
         "GOOGLE_SERVICE_ACCOUNT_FILE",
         "SHEETS_SPREADSHEET_ID",
+        "SHEETS_TAB_NAME",
         "SLACK_BOT_TOKEN",
         "SLACK_CHANNEL_ID",
     )

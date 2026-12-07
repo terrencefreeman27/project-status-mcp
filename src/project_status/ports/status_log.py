@@ -18,8 +18,8 @@ class StatusLog(Protocol):
     def append(self, spreadsheet_id: str, row: StatusLogRow) -> str:
         """Append `row` when `spreadsheet_id` matches `destination_id`.
 
-        Raise `DestinationMismatch` before any request when it does not.
-        Raise `UpstreamError` only after the write has been attempted.
-        Return a short receipt a person can read, with no secrets.
+        Raise `DestinationMismatch` before any write when the spreadsheet,
+        tab, or header does not match. Raise `UpstreamError` when a request
+        fails. Return a short receipt a person can read, with no secrets.
         """
         ...

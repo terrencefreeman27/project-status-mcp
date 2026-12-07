@@ -1,0 +1,5 @@
+[
+  {"id": "summary", "name": "Summary", "custom": false},
+  {"id": "customfield_10021", "name": "FLAGGED", "custom": true},
+  {"id": "customfield_10016", "name": "Story point estimate", "custom": true}
+]
