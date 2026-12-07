@@ -1,0 +1,30 @@
+{
+  "isLast": true,
+  "issues": [
+    {
+      "id": "10021",
+      "key": "PORTAL-21",
+      "fields": {
+        "summary": "Homepage banner is stuck",
+        "status": {"name": "Blocked", "statusCategory": {"key": "indeterminate"}},
+        "assignee": null,
+        "duedate": null,
+        "resolutiondate": null,
+        "updated": "2026-12-02T15:00:00.000+0000"
+      }
+    },
+    {
+      "id": "10030",
+      "key": "PORTAL-30",
+      "fields": {
+        "summary": "Looks flagged but the field was not requested",
+        "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+        "assignee": null,
+        "duedate": null,
+        "resolutiondate": null,
+        "updated": "2026-12-02T15:00:00.000+0000",
+        "customfield_10021": [{"value": "Impediment"}]
+      }
+    }
+  ]
+}

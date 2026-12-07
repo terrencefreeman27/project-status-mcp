@@ -1,0 +1,4 @@
+{
+  "errorMessages": ["client secret SECRET-TOKEN-VALUE must not leak"],
+  "errors": {}
+}
