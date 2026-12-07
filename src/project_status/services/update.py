@@ -48,5 +48,7 @@ def confirm_action(
     """Run the plan stored for `approval_token`, or return the result already stored.
 
     There is no tracker argument. Counts and text come from the stored plan.
+    Call `release` only when no write was attempted. After `append` or `post`
+    has been called, finish with `complete` or `close_partial` instead.
     """
     raise NotImplementedError("confirm_action is implemented in the preview-and-confirm step.")

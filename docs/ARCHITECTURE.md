@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code so far is the scaffold plus the in-memory approval store. There are no Jira, Sheets, or Slack clients, and the MCP server still has no tools. The build plan at the bottom is the rest of the work.
+This document is the design for the whole server. The code so far is the scaffold, the in-memory approval store, and the function that writes the status row and the chat text. There are no Jira, Sheets, or Slack clients, and the MCP server still has no tools. The build plan at the bottom is the rest of the work.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -192,7 +192,7 @@ Counting rules, all in `build_snapshot`:
 
 ### The words of an update
 
-`render_status_update(snapshot, note=...)` will be the only writer of the row and the chat text. It is a stub in this step. The template it will implement:
+`render_status_update(snapshot, note=...)` is the only writer of the row and the chat text. The template:
 
 ```text
 Status for {name} ({key})
@@ -335,11 +335,11 @@ Each step is a reviewable change. Later steps should not start early.
 
 1. **Architecture and scaffold (this branch).** Domain types, counting rules and tests, ports, the approval-store interface, error types, settings loading, and an MCP server object with no tools. No vendor clients.
 2. **Approval store (done).** In-memory `ApprovalStore` and tests for the state table: expiry writes nothing, a second confirm returns the stored result, in-progress does not start a second write, `release` only happens when no write was attempted, `close_partial` does not run the plan again.
-3. **Rendering.** Implement `render_status_update` and test that every number in the chat text matches the snapshot, the note cannot overwrite the counts line, newlines in the note become spaces, and the cell tuple matches `STATUS_LOG_HEADERS`.
+3. **Rendering (done).** `render_status_update` turns a snapshot into the row and the chat text. Tests check that every number in the chat text matches the snapshot, the note cannot overwrite the counts line, newlines in the note become spaces, and the cell tuple matches `STATUS_LOG_HEADERS`.
 4. **Demo adapters.** Sample projects above, dates from an injected clock, in-memory log and chat. Tests talk to the ports only.
 5. **Read path.** `build_app` for demo mode, and `list_projects` / `get_project_status` in `services/read.py`. Still no tool registration. Tests call the service.
 6. **Read tools.** Register the two read tools on `MCPServer`. Tests go through `call_tool`, including an unknown project. Annotations are the read-only ones in the table above.
-7. **Preview and confirm.** Implement `services/update.py` and register `preview_status_update` and `confirm_action`. Tests: confirm sends the stored text after the demo data has changed; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row.
+7. **Preview and confirm.** Implement `services/update.py` and register `preview_status_update` and `confirm_action`. Tests: confirm sends the stored text after the demo data has changed; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `confirm_action` must call `release` only when no write was attempted. After `append` or `post` has been called, finish with `complete` or `close_partial`.
 8. **Startup and `.env`.** The process entry loads settings, refuses live mode before any network call, and a test with a sentinel secret in a temp `.env` asserts that the sentinel never appears in the error or in `repr`.
 9. **Jira.** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
 10. **Sheets.** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id before sending. Fixture test, no live sheet.
