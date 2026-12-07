@@ -1,5 +1,6 @@
 """Where work items come from."""
 
+from datetime import datetime
 from typing import Protocol
 
 from project_status.domain.models import Period, Project, WorkItem
@@ -16,11 +17,14 @@ class Tracker(Protocol):
         """Projects this server is allowed to report on."""
         ...
 
-    def list_work_items(self, project_key: str, period: Period) -> list[WorkItem]:
+    def list_work_items(
+        self, project_key: str, period: Period, as_of: datetime
+    ) -> list[WorkItem]:
         """Working set for one project.
 
         Include every open item, plus items completed during `period`.
         Do not include the historical done pile from earlier weeks.
+        Date any sample rows from `as_of`. Do not read the clock again.
         Raise `ProjectNotFound` for an unknown key.
         Raise `UpstreamError` when the tracker cannot be reached. Name the
         service and the status code, not the response body.

@@ -97,32 +97,28 @@ class Period(FrozenModel):
 class Counts(FrozenModel):
     """How many items sit in each state.
 
-    `open_count` is todo + in progress + blocked. Omit it and it is filled in.
-    Pass a different number and construction fails, so the published total
-    cannot drift from the three numbers. It is a real field so the tool
-    schema lists it.
+    `open_count` is todo + in progress + blocked. Omit it and it is filled in
+    after the other numbers have been turned into integers. Pass a different
+    number and construction fails, so the published total cannot drift.
     """
 
     todo: int = Field(ge=0)
     in_progress: int = Field(ge=0)
     blocked: int = Field(ge=0)
     done_in_period: int = Field(ge=0)
-    open_count: int = Field(ge=0)
+    open_count: int | None = Field(default=None, ge=0)
 
-    @model_validator(mode="before")
-    @classmethod
-    def _fill_open_count(cls, data: object) -> object:
-        if not isinstance(data, dict):
-            return data
-        if not {"todo", "in_progress", "blocked"} <= data.keys():
-            return data
-        expected = data["todo"] + data["in_progress"] + data["blocked"]
-        provided = data.get("open_count")
-        if provided is None:
-            return {**data, "open_count": expected}
-        if provided != expected:
+    @model_validator(mode="after")
+    def _fill_open_count(self) -> "Counts":
+        expected = self.todo + self.in_progress + self.blocked
+        if self.open_count is None:
+            # Frozen to callers. This is the one place the total is written,
+            # after the other fields have already been coerced to integers.
+            object.__setattr__(self, "open_count", expected)
+            return self
+        if self.open_count != expected:
             raise ValueError("open_count must equal todo + in_progress + blocked")
-        return data
+        return self
 
 
 class StatusSnapshot(FrozenModel):
@@ -177,6 +173,17 @@ class StatusLogRow(FrozenModel):
         return self
 
 
+def _sheet_text(value: str) -> str:
+    """Keep a text cell from being read as a spreadsheet formula.
+
+    A leading =, +, -, or @ is prefixed with a quote. Numbers and dates
+    are not passed through here.
+    """
+    if value.startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def status_log_cells(row: StatusLogRow) -> tuple[str, ...]:
     """Cell values in `STATUS_LOG_HEADERS` order.
 
@@ -184,15 +191,15 @@ def status_log_cells(row: StatusLogRow) -> tuple[str, ...]:
     """
     values = {
         "week_ending": row.week_ending.isoformat(),
-        "project_key": row.project_key,
-        "project_name": row.project_name,
+        "project_key": _sheet_text(row.project_key),
+        "project_name": _sheet_text(row.project_name),
         "todo": str(row.todo),
         "in_progress": str(row.in_progress),
         "blocked": str(row.blocked),
         "done_in_period": str(row.done_in_period),
         "open_count": str(row.open_count),
-        "blocker_summary": row.blocker_summary,
-        "note": row.note,
+        "blocker_summary": _sheet_text(row.blocker_summary),
+        "note": _sheet_text(row.note),
         "source_as_of": row.source_as_of.isoformat(),
     }
     return tuple(values[header] for header in STATUS_LOG_HEADERS)

@@ -10,7 +10,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import ConfigDict, Field, create_model
 
 from project_status.domain.models import ConfirmResult, Preview, Project, StatusSnapshot
 from project_status.errors import StatusError
@@ -185,7 +185,27 @@ def create_server(app: App | None = None) -> MCPServer:
         except StatusError as exc:
             raise ToolError(str(exc)) from exc
 
+    _forbid_unknown_arguments(mcp, "confirm_action")
     return mcp
+
+
+def _forbid_unknown_arguments(mcp: MCPServer, name: str) -> None:
+    """Reject arguments the tool does not declare.
+
+    The SDK's argument model ignores extra keys. Confirm must not quietly
+    drop a note or a channel the model tried to change.
+    """
+    tool = mcp._tool_manager.get_tool(name)
+    if tool is None:
+        raise RuntimeError(f"Tool {name} was not registered.")
+    model = tool.fn_metadata.arg_model
+    strict = create_model(
+        model.__name__,
+        __base__=model,
+        __config__=ConfigDict(extra="forbid", arbitrary_types_allowed=True),
+    )
+    tool.fn_metadata.arg_model = strict
+    tool.parameters = strict.model_json_schema(by_alias=True)
 
 
 def main() -> None:

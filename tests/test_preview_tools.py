@@ -1,6 +1,7 @@
 """Preview and confirm, called through an in-process MCP client."""
 
 import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,8 +14,19 @@ from project_status.adapters.demo.tracker import DemoTracker
 from project_status.approval.memory import InMemoryApprovalStore
 from project_status.approval.store import ApprovalStore
 from project_status.config import Mode, Settings
-from project_status.domain.models import ActionPlan, ChatMessage, Period, Project, StatusLogRow, WorkItem
-from project_status.errors import DestinationMismatch, UpstreamError
+from project_status.domain.models import (
+    ActionPlan,
+    ActionResult,
+    ChatMessage,
+    ConfirmOutcome,
+    ConfirmResult,
+    Period,
+    Project,
+    StatusLogRow,
+    WorkItem,
+)
+from project_status.errors import DestinationMismatch, PlanClosed, PlanInProgress, UpstreamError
+from project_status.services.update import confirm_action, preview_status_update
 from project_status.ports.chat import Chat
 from project_status.ports.status_log import StatusLog
 from project_status.ports.tracker import Tracker
@@ -45,9 +57,9 @@ class TrapTracker:
         self._touch()
         return self._inner.list_projects()
 
-    def list_work_items(self, project_key: str, period: Period) -> list[WorkItem]:
+    def list_work_items(self, project_key: str, period: Period, as_of: datetime) -> list[WorkItem]:
         self._touch()
-        return self._inner.list_work_items(project_key, period)
+        return self._inner.list_work_items(project_key, period, as_of=as_of)
 
     def _touch(self) -> None:
         self.reads += 1
@@ -92,7 +104,7 @@ class FailingChat:
 
     def post(self, message: ChatMessage) -> str:
         self.posts += 1
-        raise UpstreamError("Slack could not be reached (HTTP 500).")
+        raise UpstreamError("Slack", 500)
 
     def messages(self) -> tuple[ChatMessage, ...]:
         return self._inner.messages()
@@ -114,7 +126,7 @@ class UpstreamLog:
 
     def append(self, spreadsheet_id: str, row: StatusLogRow) -> str:
         self.appends += 1
-        raise UpstreamError("Sheets could not be reached (HTTP 503).")
+        raise UpstreamError("Sheets", 503)
 
     def rows(self) -> tuple[StatusLogRow, ...]:
         return ()
@@ -149,7 +161,7 @@ def make_app(
     zone = ZoneInfo(ZONE_NAME)
     app = App(
         settings=settings(ttl_seconds),
-        tracker=tracker or DemoTracker(now=clock, zone=zone),
+        tracker=tracker or DemoTracker(zone=zone),
         status_log=status_log or DemoStatusLog(),
         chat=chat or DemoChat(),
         approvals=approvals or InMemoryApprovalStore(),
@@ -188,7 +200,7 @@ def test_preview_stores_a_plan_and_does_not_write():
 
 
 def test_confirm_runs_the_stored_plan_and_does_not_reread_the_tracker():
-    trap = TrapTracker(DemoTracker(now=lambda: NOW, zone=ZoneInfo(ZONE_NAME)))
+    trap = TrapTracker(DemoTracker(zone=ZoneInfo(ZONE_NAME)))
     log = DemoStatusLog()
     chat = DemoChat()
     app, _clock = make_app(tracker=trap, status_log=log, chat=chat)
@@ -268,7 +280,11 @@ def test_a_chat_failure_after_the_row_closes_the_plan():
     assert first.structured_content["outcome"] == "partial"
     details = " ".join(item["detail"] for item in first.structured_content["results"])
     assert "already written" in details
-    assert "post_to_log" in details
+    assert "may have landed" in details
+    assert "demo-channel" in details
+    assert "new preview" in details
+    assert "did not happen" not in details
+    assert "HTTP 500" not in details
     assert token not in details
     assert log.rows()[0].project_key == "PORTAL"
     assert len(log.rows()) == 1
@@ -312,7 +328,10 @@ def test_release_runs_only_when_no_write_was_attempted():
     again = run(call(upstream_server, "confirm_action", {"approval_token": upstream_token}))
 
     assert failed.structured_content["outcome"] == "partial"
-    assert "may have landed" in failed.structured_content["results"][0]["detail"]
+    detail = failed.structured_content["results"][0]["detail"]
+    assert "may have landed" in detail
+    assert "demo-sheet" in detail
+    assert "HTTP 503" not in detail
     assert upstream.appends == 1
     assert upstream_approvals.releases == 0
     assert again.structured_content == failed.structured_content
@@ -320,7 +339,7 @@ def test_release_runs_only_when_no_write_was_attempted():
 
 
 def test_preview_with_nowhere_to_send_stores_nothing():
-    trap = TrapTracker(DemoTracker(now=lambda: NOW, zone=ZoneInfo(ZONE_NAME)))
+    trap = TrapTracker(DemoTracker(zone=ZoneInfo(ZONE_NAME)))
     log = DemoStatusLog()
     chat = DemoChat()
     app, _clock = make_app(tracker=trap, status_log=log, chat=chat)
@@ -339,6 +358,249 @@ def test_preview_with_nowhere_to_send_stores_nothing():
     assert chat.messages() == ()
 
 
+class BoomLog(DemoStatusLog):
+    def append(self, spreadsheet_id: str, row: StatusLogRow) -> str:
+        raise RuntimeError("bearer SECRET-TOKEN-VALUE")
+
+
+class MismatchChat(DemoChat):
+    def post(self, message: ChatMessage) -> str:
+        raise DestinationMismatch(
+            "This plan names channel demo-channel, but this server posts to other-channel."
+        )
+
+
+class GateLog(DemoStatusLog):
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def append(self, spreadsheet_id: str, row: StatusLogRow) -> str:
+        self.entered.set()
+        assert self.release.wait(timeout=5)
+        return super().append(spreadsheet_id, row)
+
+
+class RecallThenClosed:
+    """First recall looks unfinished. claim then finds the plan already closed."""
+
+    def __init__(self, inner: InMemoryApprovalStore) -> None:
+        self.inner = inner
+        self.hides_first = True
+
+    def put(self, plan: ActionPlan) -> str:
+        return self.inner.put(plan)
+
+    def recall(self, token: str):
+        found = self.inner.recall(token)
+        if self.hides_first:
+            self.hides_first = False
+            return None
+        return found
+
+    def claim(self, token: str, now: datetime):
+        raise PlanClosed(
+            "This preview was already applied. Its result is unchanged, and nothing new was written."
+        )
+
+    def complete(self, token: str, result: ConfirmResult) -> None:
+        self.inner.complete(token, result)
+
+    def close_partial(self, token: str, result: ConfirmResult) -> None:
+        self.inner.close_partial(token, result)
+
+    def release(self, token: str) -> None:
+        self.inner.release(token)
+
+
+def test_an_unexpected_failure_closes_the_plan_without_leaking_the_exception():
+    log = BoomLog()
+    approvals = CountingApprovals()
+    app, _clock = make_app(status_log=log, approvals=approvals)
+    server = create_server(app)
+    preview = run(
+        call(server, "preview_status_update", {"project_key": "PORTAL", "post_to_chat": False})
+    )
+    token = preview.structured_content["approval_token"]
+
+    first = run(call(server, "confirm_action", {"approval_token": token}))
+    second = run(call(server, "confirm_action", {"approval_token": token}))
+
+    assert first.is_error is False
+    assert first.structured_content["outcome"] == "partial"
+    detail = first.structured_content["results"][0]["detail"]
+    assert "may have landed" in detail
+    assert "demo-sheet" in detail
+    assert "SECRET-TOKEN-VALUE" not in detail
+    assert "SECRET-TOKEN-VALUE" not in text_of(first)
+    assert approvals.releases == 0
+    assert second.structured_content == first.structured_content
+    assert "plan_in_progress" not in text_of(second)
+
+
+def test_a_channel_mismatch_after_the_row_keeps_the_mismatch_text():
+    log = DemoStatusLog()
+    chat = MismatchChat()
+    approvals = CountingApprovals()
+    app, _clock = make_app(status_log=log, chat=chat, approvals=approvals)
+    server = create_server(app)
+    preview = run(call(server, "preview_status_update", {"project_key": "PORTAL"}))
+    token = preview.structured_content["approval_token"]
+
+    result = run(call(server, "confirm_action", {"approval_token": token}))
+
+    assert result.is_error is False
+    assert result.structured_content["outcome"] == "partial"
+    detail = result.structured_content["results"][1]["detail"]
+    assert "other-channel" in detail
+    assert "was not sent" in detail
+    assert "already written" in detail
+    assert "new preview" in detail
+    assert len(log.rows()) == 1
+    assert chat.messages() == ()
+    assert approvals.releases == 0
+
+
+def test_replay_after_the_deadline_does_not_write_again():
+    clock = Clock(NOW)
+    log = DemoStatusLog()
+    chat = DemoChat()
+    app, _clock = make_app(status_log=log, chat=chat, clock=clock, ttl_seconds=30)
+    server = create_server(app)
+    preview = run(call(server, "preview_status_update", {"project_key": "PORTAL"}))
+    token = preview.structured_content["approval_token"]
+    first = run(call(server, "confirm_action", {"approval_token": token}))
+    clock.moment = NOW + timedelta(hours=2)
+
+    second = run(call(server, "confirm_action", {"approval_token": token}))
+
+    assert first.is_error is False
+    assert second.is_error is False
+    assert second.structured_content == first.structured_content
+    assert len(log.rows()) == 1
+    assert len(chat.messages()) == 1
+
+
+def test_confirm_rejects_arguments_that_would_change_the_plan():
+    log = DemoStatusLog()
+    chat = DemoChat()
+    app, _clock = make_app(status_log=log, chat=chat)
+    server = create_server(app)
+    preview = run(call(server, "preview_status_update", {"project_key": "PORTAL"}))
+    token = preview.structured_content["approval_token"]
+
+    result = run(
+        call(
+            server,
+            "confirm_action",
+            {
+                "approval_token": token,
+                "note": "SECRET-NOTE",
+                "post_to_log": False,
+                "channel_id": "C999",
+            },
+        )
+    )
+
+    assert result.is_error is True
+    assert "note" in text_of(result).lower() or "extra" in text_of(result).lower()
+    assert log.rows() == ()
+    assert chat.messages() == ()
+
+
+def test_an_overlapping_confirm_is_told_the_plan_is_in_progress():
+    log = GateLog()
+    chat = DemoChat()
+    app, _clock = make_app(status_log=log, chat=chat)
+    preview = preview_status_update(
+        app.tracker,
+        app.status_log,
+        app.chat,
+        app.approvals,
+        project_key="PORTAL",
+        post_to_log=True,
+        post_to_chat=False,
+        note=None,
+        as_of=NOW,
+        zone=ZoneInfo(ZONE_NAME),
+        ttl_seconds=1800,
+    )
+    outcome: list[ConfirmResult] = []
+    overlap: list[BaseException] = []
+
+    def first() -> None:
+        outcome.append(
+            confirm_action(
+                app.approvals,
+                app.status_log,
+                app.chat,
+                preview.approval_token,
+                as_of=NOW,
+            )
+        )
+
+    def second() -> None:
+        try:
+            confirm_action(
+                app.approvals,
+                app.status_log,
+                app.chat,
+                preview.approval_token,
+                as_of=NOW,
+            )
+        except PlanInProgress as exc:
+            overlap.append(exc)
+
+    worker = threading.Thread(target=first)
+    worker.start()
+    assert log.entered.wait(timeout=5)
+    other = threading.Thread(target=second)
+    other.start()
+    other.join(timeout=5)
+    log.release.set()
+    worker.join(timeout=5)
+
+    assert overlap and isinstance(overlap[0], PlanInProgress)
+    assert "already being applied" in str(overlap[0])
+    assert len(outcome) == 1
+    assert outcome[0].outcome is ConfirmOutcome.COMPLETED
+    assert len(log.rows()) == 1
+
+
+def test_a_plan_that_closes_between_recall_and_claim_returns_the_stored_result():
+    log = DemoStatusLog()
+    chat = DemoChat()
+    inner = InMemoryApprovalStore()
+    app, _clock = make_app(status_log=log, chat=chat, approvals=inner)
+    preview = preview_status_update(
+        app.tracker,
+        log,
+        chat,
+        inner,
+        project_key="PORTAL",
+        post_to_log=True,
+        post_to_chat=False,
+        note=None,
+        as_of=NOW,
+        zone=ZoneInfo(ZONE_NAME),
+        ttl_seconds=1800,
+    )
+    plan = inner.claim(preview.approval_token, NOW)
+    stored = ConfirmResult(
+        approval_token=preview.approval_token,
+        outcome=ConfirmOutcome.COMPLETED,
+        results=(ActionResult(kind=plan.actions[0].kind, ok=True, detail="appended row 1"),),
+    )
+    inner.complete(preview.approval_token, stored)
+    raced = RecallThenClosed(inner)
+
+    result = confirm_action(raced, log, chat, preview.approval_token, as_of=NOW)
+
+    assert result == stored
+    assert log.rows() == ()
+
+
 def test_confirm_schema_has_no_way_to_change_the_plan():
     async def listed(mcp_server: MCPServer):
         async with Client(mcp_server) as client:
@@ -353,6 +615,7 @@ def test_confirm_schema_has_no_way_to_change_the_plan():
 
     assert schema["required"] == ["approval_token"]
     assert set(schema["properties"]) == {"approval_token"}
+    assert schema["additionalProperties"] is False
     assert tools["confirm_action"].annotations.idempotent_hint is True
     assert tools["confirm_action"].annotations.read_only_hint is False
     assert preview.idempotent_hint is False

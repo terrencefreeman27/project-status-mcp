@@ -36,7 +36,7 @@ def server() -> MCPServer:
     )
     app = App(
         settings=settings,
-        tracker=DemoTracker(now=lambda: NOW, zone=ZONE),
+        tracker=DemoTracker(zone=ZONE),
         status_log=DemoStatusLog(),
         chat=DemoChat(),
         approvals=InMemoryApprovalStore(),

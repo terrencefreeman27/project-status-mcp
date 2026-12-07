@@ -43,7 +43,7 @@ def build_app(settings: Settings | None = None) -> App:
         raise ConfigError("Live mode is not wired yet. Set STATUS_MODE to demo.")
     return App(
         settings=resolved,
-        tracker=DemoTracker(now=_utc_now, zone=resolved.timezone),
+        tracker=DemoTracker(zone=resolved.timezone),
         status_log=DemoStatusLog(),
         chat=DemoChat(),
         approvals=InMemoryApprovalStore(),

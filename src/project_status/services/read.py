@@ -31,7 +31,7 @@ def get_project_status(
     anchor = week_of if week_of is not None else local_date(aware, zone)
     period = iso_week_containing(anchor)
     project = _project(tracker, project_key)
-    items = tracker.list_work_items(project_key, period)
+    items = tracker.list_work_items(project_key, period, as_of=aware)
     return build_snapshot(project, items, as_of=aware, zone=zone, week_of=anchor)
 
 

@@ -157,7 +157,7 @@ Vendor field names stop at the adapter. The rest of the program uses these types
 
 `Period`: inclusive `start` and `end` dates. `contains(day)` is the only range check. The week is Monday through Sunday, from `iso_week_containing` in `domain/snapshot.py`. There is no second definition of a week.
 
-`Counts`: `todo`, `in_progress`, `blocked`, `done_in_period`, and `open_count`. `open_count` is the sum of the three open states. It is filled in when omitted, and a different number is rejected, so the published total cannot drift. It is a stored field so the tool schema lists it.
+`Counts`: `todo`, `in_progress`, `blocked`, `done_in_period`, and `open_count`. `open_count` is the sum of the three open states. It is filled in after those numbers are coerced to integers, and a different number is rejected, so the published total cannot drift.
 
 `StatusSnapshot`: `project`, `period`, `as_of`, `counts`, `blockers`, `completed`, `due_or_overdue`. This is the answer to "where are we?". It is larger than the chat message on purpose. The message is the announcement. The snapshot is what the assistant uses for follow-up questions, so there is no separate search tool in this version.
 
@@ -176,7 +176,7 @@ Counting rules, all in `build_snapshot`:
 
 `week_ending`, `project_key`, `project_name`, `todo`, `in_progress`, `blocked`, `done_in_period`, `open_count`, `blocker_summary`, `note`, `source_as_of`.
 
-`week_ending` is `period.end`. `source_as_of` is the snapshot's `as_of` in ISO-8601. `note` and `blocker_summary` are single-line strings. `note` is at most 500 characters. Those checks live on the model. The renderer flattens the person's note so it can pass the checks. `status_log_cells` is the only function that turns a row into cell values.
+`week_ending` is `period.end`. `source_as_of` is the snapshot's `as_of` in ISO-8601. `note` and `blocker_summary` are single-line strings. `note` is at most 500 characters. Those checks live on the model. The renderer flattens the person's note, and the project name and key, so a newline cannot forge another line. `status_log_cells` is the only function that turns a row into cell values. Text that starts with `=`, `+`, `-`, or `@` is prefixed with a quote so a spreadsheet does not treat it as a formula.
 
 `ChatMessage`: `channel_id` and `text`. The text is the multi-line announcement. The channel is fixed when the plan is built.
 
@@ -250,9 +250,12 @@ States: `pending`, `executing`, `completed`, `partial`.
 3. Run the stored actions in order. Log, then chat. Pass the stored spreadsheet id and the stored message. Do not rebuild them.
 4. If an action returns, record its receipt, then continue.
 5. If `DestinationMismatch` is raised before any write has been attempted, `release` the plan and raise. Confirm can be tried again after the configuration is fixed. Adapters must raise this before they open a connection.
-6. If a write is attempted and then fails (`UpstreamError`), or a later action fails, `close_partial` and return a `ConfirmResult`. Do not retry that action. A write that returned an error may still have landed. The detail says so, and tells the person to look at the sheet or the channel before previewing again.
-7. If the log succeeded and chat failed, the detail says the row is already there, and that a new preview with `post_to_log` set to false is how to send only the chat. That new preview is a new snapshot, not a replay of the old sentence.
-8. If every action returned, `complete` and return outcome `completed`.
+6. Every other exception, including the first action and exceptions that are not `StatusError`, closes the plan as partial. The detail says the attempt may have landed and names the sheet or channel to check. It does not include the exception text. `plan_in_progress` then means a confirm is actually running.
+7. If `claim` raises `PlanClosed`, recall again and return the stored result when there is one. That covers a confirm that finishes between the first recall and the claim.
+8. If the log succeeded and a later action fails, the detail says the row is already written. A chat failure may have landed, so the detail does not claim the post did not happen. A `DestinationMismatch` on that later action includes the mismatch message and says the chat post was not sent. A chat-only retry is a new preview.
+9. If every action returned, `complete` and return outcome `completed`.
+
+`UpstreamError` is built from a service name and an HTTP status code only. Confirm does not paste that text into the result.
 
 `claim` is the single-flight lock. Two confirms at once: one runs, the other gets `PlanInProgress`.
 

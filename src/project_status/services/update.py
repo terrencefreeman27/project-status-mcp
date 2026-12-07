@@ -23,20 +23,14 @@ from project_status.domain.models import (
     Preview,
     require_aware,
 )
-from project_status.errors import DestinationMismatch, NoDestination, UpstreamError
+from project_status.errors import DestinationMismatch, NoDestination, PlanClosed
 from project_status.ports.chat import Chat
 from project_status.ports.status_log import StatusLog
 from project_status.ports.tracker import Tracker
 from project_status.rendering.update import render_status_update
 from project_status.services.read import get_project_status
 
-_ROW_ALREADY_WRITTEN = (
-    "The status log row was already written. The chat post did not happen. "
-    "Preview again with post_to_log set to false to send only the chat."
-)
-_LOG_MAY_HAVE_LANDED = (
-    "The status log write may have landed. Check the sheet before previewing again."
-)
+_CHAT_RETRY = "A chat-only retry is a new preview, not a copy of this message."
 
 
 def preview_status_update(
@@ -102,29 +96,47 @@ def confirm_action(
     """Run the plan stored for `approval_token`, or return the result already stored.
 
     There is no tracker argument. Counts and text come from the stored plan.
-    Call `release` only when no write was attempted. After `append` or `post`
-    has been called, finish with `complete` or `close_partial` instead.
+    `release` runs only when a destination check fails before any write.
+    Any other failure closes the plan. The result names the sheet or channel
+    to check and does not include the exception text.
     """
     prior = approvals.recall(approval_token)
     if prior is not None:
         return prior
-    plan = approvals.claim(approval_token, as_of)
+    try:
+        plan = approvals.claim(approval_token, as_of)
+    except PlanClosed:
+        finished = approvals.recall(approval_token)
+        if finished is not None:
+            return finished
+        raise
     results: list[ActionResult] = []
-    wrote_any = False
+    logged: AppendStatusRow | None = None
     for action in plan.actions:
         try:
             results.append(_execute(action, status_log, chat))
-        except DestinationMismatch:
-            if not wrote_any:
+        except DestinationMismatch as exc:
+            if not results:
                 approvals.release(approval_token)
                 raise
-            results.append(ActionResult(kind=action.kind, ok=False, detail=_ROW_ALREADY_WRITTEN))
+            results.append(
+                ActionResult(
+                    kind=action.kind,
+                    ok=False,
+                    detail=_mismatch_after_write(logged, exc.message),
+                )
+            )
             return _close_partial(approvals, approval_token, results)
-        except UpstreamError as exc:
-            detail = _upstream_detail(action, wrote_any, exc.message)
-            results.append(ActionResult(kind=action.kind, ok=False, detail=detail))
+        except Exception:
+            # Any other failure, including the first action, may have landed.
+            # The detail is ours. The exception text can hold a secret, so it
+            # stays out of the result and out of the tool error.
+            results.append(
+                ActionResult(kind=action.kind, ok=False, detail=_may_have_landed(action, logged))
+            )
             return _close_partial(approvals, approval_token, results)
-        wrote_any = True
+        if isinstance(action, AppendStatusRow):
+            logged = action
     result = ConfirmResult(
         approval_token=approval_token,
         outcome=ConfirmOutcome.COMPLETED,
@@ -134,16 +146,35 @@ def confirm_action(
     return result
 
 
-def _upstream_detail(action: PlannedAction, wrote_any: bool, message: str) -> str:
-    if wrote_any:
-        detail = _ROW_ALREADY_WRITTEN
-    elif isinstance(action, AppendStatusRow):
-        detail = _LOG_MAY_HAVE_LANDED
-    else:
-        detail = "The chat post may have landed. Check the channel before previewing again."
-    if message:
-        return f"{detail} {message}"
-    return detail
+def _may_have_landed(action: PlannedAction, logged: AppendStatusRow | None) -> str:
+    if isinstance(action, AppendStatusRow):
+        return (
+            "The status log write may have landed. "
+            f"Check the sheet {action.spreadsheet_id} before previewing again."
+        )
+    sentences = []
+    if logged is not None:
+        sentences.append(
+            f"The status log row was already written to {logged.spreadsheet_id}."
+        )
+    sentences.append(
+        "The chat post may have landed. "
+        f"Check the channel {action.message.channel_id} before previewing again."
+    )
+    sentences.append(_CHAT_RETRY)
+    return " ".join(sentences)
+
+
+def _mismatch_after_write(logged: AppendStatusRow | None, mismatch: str) -> str:
+    sentences = []
+    if logged is not None:
+        sentences.append(
+            f"The status log row was already written to {logged.spreadsheet_id}."
+        )
+    sentences.append("The chat post was not sent.")
+    sentences.append(mismatch)
+    sentences.append(_CHAT_RETRY)
+    return " ".join(sentences)
 
 
 def _execute(action: PlannedAction, status_log: StatusLog, chat: Chat) -> ActionResult:

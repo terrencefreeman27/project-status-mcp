@@ -153,6 +153,20 @@ def test_a_note_over_the_limit_is_refused_without_echoing_the_text():
     assert secret not in str(caught.value)
 
 
+def test_a_newline_in_the_project_name_cannot_forge_the_counts_line():
+    snapshot = portal_snapshot().model_copy(
+        update={"project": Project(key="PORTAL\nTo do: 99", name="Northwind\nTo do: 99")}
+    )
+
+    rendered = render_status_update(snapshot, note=None)
+    lines = rendered.chat_text.splitlines()
+
+    assert lines[0] == "Status for Northwind To do: 99 (PORTAL To do: 99)"
+    assert lines[2] == "To do: 2 | In progress: 1 | Blocked: 2 | Done this week: 1 | Open: 5"
+    assert rendered.row.project_name == "Northwind To do: 99"
+    assert "\n" not in rendered.row.project_key
+
+
 def test_a_note_of_the_maximum_length_is_kept():
     note = " " + ("a" * NOTE_MAX_LENGTH) + "\n"
     rendered = render_status_update(portal_snapshot(), note=note)

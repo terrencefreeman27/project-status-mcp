@@ -21,7 +21,7 @@ SECRET = "super-secret-token-value"
 
 
 def demo_tracker() -> DemoTracker:
-    return DemoTracker(now=lambda: NOW, zone=ZONE)
+    return DemoTracker(zone=ZONE)
 
 
 def demo_settings(zone: str = "UTC") -> Settings:
@@ -128,6 +128,20 @@ def test_a_naive_clock_is_rejected():
             as_of=datetime(2026, 12, 2, 15),
             zone=ZONE,
         )
+
+
+def test_monday_midnight_in_new_york_uses_that_one_instant():
+    # 2026-12-07 05:00 UTC is Monday 00:00 in New York (eastern standard time).
+    as_of = datetime(2026, 12, 7, 5, tzinfo=UTC)
+    zone = ZoneInfo("America/New_York")
+    snapshot = get_project_status(DemoTracker(zone=zone), "PORTAL", as_of=as_of, zone=zone)
+
+    assert snapshot.period.start == date(2026, 12, 7)
+    assert snapshot.period.end == date(2026, 12, 13)
+    done = next(item for item in snapshot.completed if item.key == "PORTAL-12")
+    assert local_date(done.updated_at, zone) == date(2026, 12, 7)
+    certificate = next(item for item in snapshot.due_or_overdue if item.key == "PORTAL-19")
+    assert certificate.due_on == date(2026, 12, 7)
 
 
 def test_build_app_wires_demo_and_refuses_live_mode():

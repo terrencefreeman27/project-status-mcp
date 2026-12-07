@@ -58,9 +58,16 @@ class DestinationMismatch(StatusError):
 
 
 class UpstreamError(StatusError):
-    """Jira, Sheets, or Slack failed. The message names the service, not the body."""
+    """Jira, Sheets, or Slack failed.
+
+    The message is only the service name and the HTTP status code.
+    It never includes a response body or a token.
+    """
 
     code = "upstream_error"
+
+    def __init__(self, service: str, status_code: int) -> None:
+        super().__init__(f"{service} could not be reached (HTTP {status_code}).")
 
 
 class ConfigError(StatusError):

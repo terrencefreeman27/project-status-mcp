@@ -1,10 +1,10 @@
 """Demo tracker. No network.
 
-The clock and the timezone are passed in. This module does not call
+The timezone is passed in. Each request passes one `as_of` instant, and
+sample dates are taken from that instant. This module does not call
 `datetime.now`.
 """
 
-from collections.abc import Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -15,16 +15,14 @@ from project_status.errors import ProjectNotFound
 
 
 class DemoTracker:
-    """The two sample projects, with dates taken from `now`."""
+    """The two sample projects. Dates come from the `as_of` of each request."""
 
     def __init__(
         self,
         *,
-        now: Callable[[], datetime],
         zone: ZoneInfo,
         records: tuple[DemoRecord, ...] | None = None,
     ) -> None:
-        self._now = now
         self._zone = zone
         self._records = SAMPLE_RECORDS if records is None else records
 
@@ -32,22 +30,24 @@ class DemoTracker:
         """Northwind Portal and Harbor Billing, in that order."""
         return list(DEMO_PROJECTS)
 
-    def list_work_items(self, project_key: str, period: Period) -> list[WorkItem]:
+    def list_work_items(
+        self, project_key: str, period: Period, as_of: datetime
+    ) -> list[WorkItem]:
         """Open items, plus items completed during `period`.
 
         A done item from an earlier week is left out. Catalog order is kept.
+        Sample dates are offsets from `as_of`, not from a second clock read.
         """
         known = {project.key for project in DEMO_PROJECTS}
         if project_key not in known:
             raise ProjectNotFound(
                 f"No project {project_key}. Use list_projects to see the keys."
             )
-        moment = self._now()
         items: list[WorkItem] = []
         for record in self._records:
             if record.project_key != project_key:
                 continue
-            item = record.to_work_item(moment, self._zone)
+            item = record.to_work_item(as_of, self._zone)
             if _done_outside(item, period, self._zone):
                 continue
             items.append(item)

@@ -11,6 +11,7 @@ from project_status.domain.models import (
     ActionPlan,
     AppendStatusRow,
     ChatMessage,
+    Counts,
     PostChatMessage,
     Project,
     StatusLogRow,
@@ -249,3 +250,46 @@ def test_plan_rejects_an_empty_action_list_and_a_deadline_that_is_not_later():
             created_at=AS_OF,
             expires_at=AS_OF,
         )
+
+
+def test_open_count_is_filled_after_string_numbers_are_coerced():
+    counts = Counts.model_validate(
+        {"todo": "1", "in_progress": "2", "blocked": "3", "done_in_period": "0"}
+    )
+
+    assert counts.open_count == 6
+
+    with pytest.raises(ValidationError, match="open_count"):
+        Counts.model_validate(
+            {
+                "todo": "1",
+                "in_progress": "0",
+                "blocked": "0",
+                "done_in_period": "0",
+                "open_count": "9",
+            }
+        )
+
+
+def test_status_log_cells_neutralize_formula_text():
+    row = StatusLogRow(
+        week_ending=WEEK.end,
+        project_key="=PORTAL",
+        project_name="+Northwind",
+        todo=0,
+        in_progress=0,
+        blocked=0,
+        done_in_period=0,
+        open_count=0,
+        blocker_summary="@blocked",
+        note="=1+1",
+        source_as_of=AS_OF,
+    )
+
+    cells = dict(zip(STATUS_LOG_HEADERS, status_log_cells(row), strict=True))
+
+    assert cells["project_key"] == "'=PORTAL"
+    assert cells["project_name"] == "'+Northwind"
+    assert cells["blocker_summary"] == "'@blocked"
+    assert cells["note"] == "'=1+1"
+    assert cells["todo"] == "0"

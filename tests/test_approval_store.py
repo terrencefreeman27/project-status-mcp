@@ -1,8 +1,8 @@
 """State table for the in-memory approval store.
 
-The real confirm function is a later step. These tests walk the same
-sequence that function will use: recall, then claim, then complete or
-close_partial. The store itself never logs or posts.
+These tests call the store directly. The store does not log or post.
+confirm_action, which decides when to release or close a plan, is covered
+in tests/test_preview_tools.py.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -70,7 +70,7 @@ def partial(token: str) -> ConfirmResult:
             ActionResult(
                 kind="post_chat_message",
                 ok=False,
-                detail="The status log row was written. The chat post did not happen.",
+                detail="The chat post may have landed. Check the channel before previewing again.",
             ),
         ),
     )

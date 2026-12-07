@@ -33,8 +33,10 @@ def render_status_update(snapshot: StatusSnapshot, *, note: str | None) -> Rende
             f"The maximum is {NOTE_MAX_LENGTH}."
         )
     summary = _blocker_summary(snapshot)
-    row = _row(snapshot, summary, flat_note)
-    return RenderedUpdate(row=row, chat_text=_chat_text(snapshot, summary, flat_note))
+    name = _one_line(snapshot.project.name) or "(no name)"
+    key = _one_line(snapshot.project.key) or "(no key)"
+    row = _row(snapshot, summary, flat_note, name, key)
+    return RenderedUpdate(row=row, chat_text=_chat_text(snapshot, summary, flat_note, name, key))
 
 
 def _one_line(text: str | None) -> str:
@@ -59,12 +61,14 @@ def _blocker_label(item: WorkItem) -> str:
     return f"{item.key}: {reason}"
 
 
-def _row(snapshot: StatusSnapshot, summary: str, note: str) -> StatusLogRow:
+def _row(
+    snapshot: StatusSnapshot, summary: str, note: str, name: str, key: str
+) -> StatusLogRow:
     counts = snapshot.counts
     return StatusLogRow(
         week_ending=snapshot.period.end,
-        project_key=snapshot.project.key,
-        project_name=snapshot.project.name,
+        project_key=key,
+        project_name=name,
         todo=counts.todo,
         in_progress=counts.in_progress,
         blocked=counts.blocked,
@@ -76,7 +80,9 @@ def _row(snapshot: StatusSnapshot, summary: str, note: str) -> StatusLogRow:
     )
 
 
-def _chat_text(snapshot: StatusSnapshot, summary: str, note: str) -> str:
+def _chat_text(
+    snapshot: StatusSnapshot, summary: str, note: str, name: str, key: str
+) -> str:
     counts = snapshot.counts
     shown_note = note if note else "—"
     counts_line = (
@@ -86,7 +92,7 @@ def _chat_text(snapshot: StatusSnapshot, summary: str, note: str) -> str:
     )
     return "\n".join(
         (
-            f"Status for {snapshot.project.name} ({snapshot.project.key})",
+            f"Status for {name} ({key})",
             f"Week ending {snapshot.period.end.isoformat()}",
             counts_line,
             f"Blockers: {summary}",

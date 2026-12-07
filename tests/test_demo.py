@@ -23,12 +23,8 @@ THIS_WEEK = iso_week_containing(TODAY)
 OLD_DAY = TODAY - timedelta(days=40)
 
 
-def clock() -> datetime:
-    return NOW
-
-
 def tracker(zone: ZoneInfo | None = None, records: tuple[DemoRecord, ...] | None = None) -> DemoTracker:
-    return DemoTracker(now=clock, zone=zone or ZoneInfo("UTC"), records=records)
+    return DemoTracker(zone=zone or ZoneInfo("UTC"), records=records)
 
 
 def by_key(items: list, key: str):
@@ -45,7 +41,7 @@ def test_list_projects_returns_the_two_sample_projects():
 
 
 def test_current_week_includes_open_work_and_drops_an_older_done_item():
-    items = tracker().list_work_items("PORTAL", THIS_WEEK)
+    items = tracker().list_work_items("PORTAL", THIS_WEEK, as_of=NOW)
     keys = [item.key for item in items]
 
     assert keys == [
@@ -63,7 +59,7 @@ def test_current_week_includes_open_work_and_drops_an_older_done_item():
 
 
 def test_messy_fields_stay_visible_and_odd_statuses_are_mapped():
-    items = tracker().list_work_items("PORTAL", THIS_WEEK)
+    items = tracker().list_work_items("PORTAL", THIS_WEEK, as_of=NOW)
     empty_state = by_key(items, "PORTAL-18")
     in_review = by_key(items, "PORTAL-15")
     legal = by_key(items, "PORTAL-16")
@@ -86,7 +82,7 @@ def test_messy_fields_stay_visible_and_odd_statuses_are_mapped():
 
 
 def test_an_older_week_keeps_that_weeks_done_item_and_the_open_work():
-    items = tracker().list_work_items("PORTAL", iso_week_containing(OLD_DAY))
+    items = tracker().list_work_items("PORTAL", iso_week_containing(OLD_DAY), as_of=NOW)
     keys = [item.key for item in items]
 
     assert "PORTAL-7" in keys
@@ -96,7 +92,7 @@ def test_an_older_week_keeps_that_weeks_done_item_and_the_open_work():
 
 
 def test_billing_has_its_own_working_set():
-    items = tracker().list_work_items("BILL", THIS_WEEK)
+    items = tracker().list_work_items("BILL", THIS_WEEK, as_of=NOW)
     keys = [item.key for item in items]
 
     assert keys == ["BILL-3", "BILL-7", "BILL-1", "BILL-9"]
@@ -108,22 +104,24 @@ def test_billing_has_its_own_working_set():
 
 def test_dates_follow_the_injected_zone():
     moment = datetime(2026, 12, 7, 1, tzinfo=UTC)
-    new_york = DemoTracker(now=lambda: moment, zone=ZoneInfo("America/New_York"))
-    utc = DemoTracker(now=lambda: moment, zone=ZoneInfo("UTC"))
+    new_york = DemoTracker(zone=ZoneInfo("America/New_York"))
+    utc = DemoTracker(zone=ZoneInfo("UTC"))
     ny_week = iso_week_containing(date(2026, 12, 6))
     utc_week = iso_week_containing(date(2026, 12, 7))
 
-    ny_done = by_key(new_york.list_work_items("PORTAL", ny_week), "PORTAL-12")
-    utc_done = by_key(utc.list_work_items("PORTAL", utc_week), "PORTAL-12")
+    ny_done = by_key(new_york.list_work_items("PORTAL", ny_week, as_of=moment), "PORTAL-12")
+    utc_done = by_key(utc.list_work_items("PORTAL", utc_week, as_of=moment), "PORTAL-12")
 
     assert local_date(ny_done.updated_at, ZoneInfo("America/New_York")) == date(2026, 12, 6)
     assert local_date(utc_done.updated_at, ZoneInfo("UTC")) == date(2026, 12, 7)
-    assert by_key(new_york.list_work_items("PORTAL", ny_week), "PORTAL-19").due_on == date(2026, 12, 6)
+    assert by_key(
+        new_york.list_work_items("PORTAL", ny_week, as_of=moment), "PORTAL-19"
+    ).due_on == date(2026, 12, 6)
 
 
 def test_unknown_project_names_list_projects():
     with pytest.raises(ProjectNotFound, match="list_projects") as caught:
-        tracker().list_work_items("NOPE", THIS_WEEK)
+        tracker().list_work_items("NOPE", THIS_WEEK, as_of=NOW)
 
     assert str(caught.value).startswith("project_not_found:")
 
@@ -143,14 +141,14 @@ def test_an_unmapped_status_is_refused():
     )
 
     with pytest.raises(ValueError, match="No status mapping for '\\?\\?\\?' on PORTAL-99"):
-        tracker(records=(bad,)).list_work_items("PORTAL", THIS_WEEK)
+        tracker(records=(bad,)).list_work_items("PORTAL", THIS_WEEK, as_of=NOW)
 
 
 def test_a_naive_clock_is_rejected():
-    naive = DemoTracker(now=lambda: datetime(2026, 12, 2, 15), zone=ZoneInfo("UTC"))
+    naive = DemoTracker(zone=ZoneInfo("UTC"))
 
     with pytest.raises(ValueError, match="timezone"):
-        naive.list_work_items("PORTAL", THIS_WEEK)
+        naive.list_work_items("PORTAL", THIS_WEEK, as_of=datetime(2026, 12, 2, 15))
 
 
 def test_status_log_stores_the_row_it_is_given():
