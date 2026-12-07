@@ -274,6 +274,7 @@ def test_env_example_lists_every_variable_once():
         "JIRA_EMAIL",
         "JIRA_API_TOKEN",
         "JIRA_PROJECT_KEYS",
+        "JIRA_BLOCKED_STATUSES",
         "GOOGLE_SERVICE_ACCOUNT_FILE",
         "SHEETS_SPREADSHEET_ID",
         "SLACK_BOT_TOKEN",

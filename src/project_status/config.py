@@ -37,6 +37,7 @@ class Settings:
     sheets_spreadsheet_id: str | None
     slack_bot_token: str | None
     slack_channel_id: str | None
+    blocked_statuses: tuple[str, ...] = ("Blocked",)
 
     def __repr__(self) -> str:
         return (
@@ -51,7 +52,8 @@ class Settings:
             f"google_service_account_file={_presence(self.google_service_account_file)}, "
             f"sheets_spreadsheet_id={self.sheets_spreadsheet_id!r}, "
             f"slack_bot_token={_presence(self.slack_bot_token)}, "
-            f"slack_channel_id={self.slack_channel_id!r})"
+            f"slack_channel_id={self.slack_channel_id!r}, "
+            f"blocked_statuses={self.blocked_statuses!r})"
         )
 
 
@@ -83,6 +85,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         sheets_spreadsheet_id=_clean(source, "SHEETS_SPREADSHEET_ID"),
         slack_bot_token=_clean(source, "SLACK_BOT_TOKEN"),
         slack_channel_id=_clean(source, "SLACK_CHANNEL_ID"),
+        blocked_statuses=_blocked_statuses(source),
     )
     if settings.mode is Mode.LIVE:
         require_live_settings(settings)
@@ -197,6 +200,14 @@ def _ttl(source: Mapping[str, str]) -> int:
     if ttl <= 0:
         raise ConfigError("STATUS_APPROVAL_TTL_SECONDS must be greater than zero.")
     return ttl
+
+
+def _blocked_statuses(source: Mapping[str, str]) -> tuple[str, ...]:
+    raw = _clean(source, "JIRA_BLOCKED_STATUSES")
+    if raw is None:
+        return ("Blocked",)
+    names = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return names or ("Blocked",)
 
 
 def _project_keys(source: Mapping[str, str]) -> tuple[str, ...]:

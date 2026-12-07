@@ -1,5 +1,8 @@
-"""Jira implementation of the tracker port.
+"""Jira Cloud implementation of the tracker port.
 
-No client code in this step. The status map and the working-set query
-land with the Jira step. See docs/ARCHITECTURE.md.
+Sheets and Slack are not in this package.
 """
+
+from project_status.adapters.jira.tracker import JiraTracker
+
+__all__ = ["JiraTracker"]

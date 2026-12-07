@@ -1,0 +1,71 @@
+{
+  "isLast": false,
+  "nextPageToken": "page-2-token",
+  "issues": [
+    {
+      "id": "10018",
+      "key": "PORTAL-18",
+      "fields": {
+        "summary": "Empty state for the project list",
+        "status": {"name": "To Do", "statusCategory": {"key": "new"}},
+        "assignee": {"displayName": "Avery Chen"},
+        "duedate": null,
+        "resolutiondate": null,
+        "updated": "2026-12-01T15:00:00.000+0000",
+        "flagged": null
+      }
+    },
+    {
+      "id": "10015",
+      "key": "PORTAL-15",
+      "fields": {
+        "summary": "Status page layout",
+        "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+        "assignee": null,
+        "duedate": null,
+        "resolutiondate": null,
+        "updated": "2026-12-02T15:00:00.000+0000",
+        "flagged": null
+      }
+    },
+    {
+      "id": "10021",
+      "key": "PORTAL-21",
+      "fields": {
+        "summary": "Homepage banner is stuck",
+        "status": {"name": "Blocked", "statusCategory": {"key": "indeterminate"}},
+        "assignee": null,
+        "duedate": "2026-12-04",
+        "resolutiondate": null,
+        "updated": "2026-12-02T15:00:00.000+0000",
+        "flagged": null
+      }
+    },
+    {
+      "id": "10016",
+      "key": "PORTAL-16",
+      "fields": {
+        "summary": "Legal copy for the footer",
+        "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+        "assignee": {"displayName": "Sam Patel"},
+        "duedate": null,
+        "resolutiondate": null,
+        "updated": "2026-12-02T15:00:00.000+0000",
+        "flagged": [{"value": "Impediment", "comment": "Waiting on legal"}]
+      }
+    },
+    {
+      "id": "10012",
+      "key": "PORTAL-12",
+      "fields": {
+        "summary": "Pick the typeface",
+        "status": {"name": "Done", "statusCategory": {"key": "done"}},
+        "assignee": {"displayName": "Avery Chen"},
+        "duedate": null,
+        "resolutiondate": "2026-12-02T12:00:00.000+0000",
+        "updated": "2026-12-02T12:00:00.000+0000",
+        "flagged": null
+      }
+    }
+  ]
+}

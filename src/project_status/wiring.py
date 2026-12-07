@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from project_status.adapters.demo.chat import DemoChat
 from project_status.adapters.demo.status_log import DemoStatusLog
 from project_status.adapters.demo.tracker import DemoTracker
+from project_status.adapters.jira.tracker import JiraTracker
 from project_status.approval.memory import InMemoryApprovalStore
 from project_status.approval.store import ApprovalStore
 from project_status.config import Mode, Settings, load_settings, require_live_settings
@@ -35,16 +36,17 @@ class App:
 def build_app(settings: Settings | None = None) -> App:
     """Build the demo app.
 
-    This is the only branch on `STATUS_MODE`. Live mode is checked here,
-    before any adapter is constructed. The Jira, Sheets, and Slack adapters
-    are a later step, so a complete live configuration still stops after
-    the checks.
+    This is the only branch on `STATUS_MODE`. Live mode is checked here
+    before any adapter is constructed. The Jira tracker is built next.
+    Sheets and Slack are a later step, so startup still stops after that.
     """
     resolved = load_settings() if settings is None else settings
     if resolved.mode is Mode.LIVE:
         require_live_settings(resolved)
+        tracker = JiraTracker(resolved)
+        tracker.close()
         raise ConfigError(
-            "Live settings look ready, but the Jira, Sheets, and Slack adapters are not wired yet."
+            "Live settings look ready, but the Sheets and Slack adapters are not wired yet."
         )
     return App(
         settings=resolved,

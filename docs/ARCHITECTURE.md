@@ -218,9 +218,9 @@ The ports are `Tracker`, `StatusLog`, and `Chat` (`src/project_status/ports/`). 
 
 `Chat.destination_id()` is the channel id. `Chat.post(message)` posts `message.text` only when `message.channel_id` matches. Same mismatch rule. The receipt is short and safe to show, such as a message id.
 
-The demo package implements the three ports in memory. Jira, Sheets, and Slack are still empty. No vendor client code yet.
+The demo package implements the three ports in memory. The Jira package implements the tracker port against Jira Cloud `POST /rest/api/3/search/jql` (enhanced search, `nextPageToken` pages). Sheets and Slack are still empty.
 
-The Jira adapter will own the status map and the working-set query (open issues, plus issues completed in the period). The Sheets adapter will append `status_log_cells` under `STATUS_LOG_HEADERS` and will not format dates itself. The Slack adapter will post the stored text and will not wrap it in another template.
+The Jira adapter maps `statusCategory.key` (`new`, `indeterminate`, `done`) and treats a status name in `JIRA_BLOCKED_STATUSES` or a flagged issue as blocked. Done-in-period follows `resolutiondate`. The Sheets adapter will append `status_log_cells` under `STATUS_LOG_HEADERS` and will not format dates itself. The Slack adapter will post the stored text and will not wrap it in another template.
 
 ## Preview and approve
 
@@ -296,6 +296,7 @@ Input that fails the schema (a bad date, a note that is too long once it is a to
 | `JIRA_EMAIL` | empty | Account email for the API token. |
 | `JIRA_API_TOKEN` | empty | Jira Cloud API token. |
 | `JIRA_PROJECT_KEYS` | empty | Comma-separated allowlist. Live mode requires one or more. |
+| `JIRA_BLOCKED_STATUSES` | `Blocked` | Optional comma-separated status names that mean blocked. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | empty | Path to the service-account JSON. The JSON is not pasted into the environment. |
 | `SHEETS_SPREADSHEET_ID` | empty | The one spreadsheet. |
 | `SLACK_BOT_TOKEN` | empty | Bot token. |
@@ -341,7 +342,7 @@ Each step is a reviewable change. Later steps should not start early.
 6. **Read tools (done).** Register `list_projects` and `get_project_status` on `MCPServer`. Tests go through an in-process MCP client, including an unknown project. Annotations are the read-only ones in the table above.
 7. **Preview and confirm (done).** `preview_status_update` and `confirm_action` are registered. Tests go through an in-process MCP client: confirm sends the stored text after the demo data has changed and does not re-read the tracker; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `release` runs only when no write was attempted.
 8. **Startup and `.env` (done).** The process entry loads settings, checks every live variable before any network call, and refuses to build live adapters until they exist. A sentinel secret in a temp `.env` never appears in the error, `repr`, logs, or tool results.
-9. **Jira.** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
+9. **Jira (done).** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
 10. **Sheets.** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id before sending. Fixture test, no live sheet.
 11. **Slack.** Chat implementation that posts the stored text and checks the channel before sending. Fixture test.
 12. **Live wiring and the README.** `build_app` connects the three live adapters. README covers setup, a 60-second demo script, and the timing protocol. The demo script is demo mode, then a live dry run only if credentials are present. No measured timing numbers in that change.

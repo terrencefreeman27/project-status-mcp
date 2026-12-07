@@ -66,8 +66,11 @@ class UpstreamError(StatusError):
 
     code = "upstream_error"
 
-    def __init__(self, service: str, status_code: int) -> None:
-        super().__init__(f"{service} could not be reached (HTTP {status_code}).")
+    def __init__(self, service: str, status_code: int, *, hint: str | None = None) -> None:
+        message = f"{service} could not be reached (HTTP {status_code})."
+        if hint:
+            message = f"{message} {hint}"
+        super().__init__(message)
 
 
 class ConfigError(StatusError):
