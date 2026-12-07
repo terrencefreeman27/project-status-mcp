@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dotenv import load_dotenv
 
 from project_status.errors import ConfigError
+from project_status.keys import is_project_key
 
 
 class Mode(StrEnum):
@@ -132,9 +133,20 @@ def _check_https_url(problems: list[str], name: str, value: str | None) -> None:
         problems.append(f"{name} is missing.")
         return
     parsed = urlparse(value)
-    if parsed.scheme == "https" and parsed.netloc:
+    path = parsed.path.rstrip("/")
+    if (
+        parsed.scheme == "https"
+        and parsed.hostname
+        and not parsed.username
+        and not parsed.password
+        and not parsed.query
+        and not parsed.fragment
+        and not path
+    ):
         return
-    problems.append(f"{name} must be an https URL.")
+    problems.append(
+        f"{name} must be an https URL with no user, password, path, query, or fragment."
+    )
 
 
 def _check_email(problems: list[str], name: str, value: str | None) -> None:
@@ -152,6 +164,8 @@ def _check_project_keys(problems: list[str], keys: tuple[str, ...]) -> None:
         return
     if len(keys) != len(set(keys)):
         problems.append("JIRA_PROJECT_KEYS lists a project more than once.")
+    if any(not is_project_key(key) for key in keys):
+        problems.append("JIRA_PROJECT_KEYS has a key that is not an uppercase project key.")
 
 
 def _check_slack_token(problems: list[str], value: str | None) -> None:

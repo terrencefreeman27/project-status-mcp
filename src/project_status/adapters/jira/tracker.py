@@ -15,7 +15,8 @@ has a timeout. This module does not log the token or response bodies.
 
 import logging
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -24,6 +25,7 @@ from project_status.config import Settings
 from project_status.domain.models import Period, Project, WorkItem, WorkState
 from project_status.domain.snapshot import local_date
 from project_status.errors import ConfigError, ProjectNotFound, UpstreamError
+from project_status.keys import is_project_key, unknown_project_message
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +75,8 @@ class JiraTracker:
                 "Live mode cannot start. "
                 "JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN are missing."
             )
-        self._base = base.rstrip("/")
+        # Scheme and host only. Userinfo, a path, or a query must not be requested or linked.
+        self._base = _origin(base)
         self._zone = settings.timezone
         self._project_keys = settings.project_keys
         self._blocked = {name.casefold() for name in settings.blocked_statuses}
@@ -115,9 +118,7 @@ class JiraTracker:
         come from the issue, not from `as_of`.
         """
         if project_key not in self._project_keys:
-            raise ProjectNotFound(
-                f"No project {project_key}. Use list_projects to see the keys."
-            )
+            raise ProjectNotFound(unknown_project_message(project_key))
         flagged_id = self._flagged_field_id()
         items: list[WorkItem] = []
         for issue in self._search(_jql(project_key, period), flagged_id):
@@ -155,8 +156,9 @@ class JiraTracker:
         if flagged_id:
             fields.append(flagged_id)
         issues: list[dict] = []
+        seen_keys: set[str] = set()
         token: str | None = None
-        seen: set[str] = set()
+        seen_tokens: set[str] = set()
         for _page in range(_MAX_PAGES):
             body: dict = {
                 "jql": jql,
@@ -169,15 +171,25 @@ class JiraTracker:
             if token:
                 body["nextPageToken"] = token
             payload = self._post_json("/rest/api/3/search/jql", body)
-            batch = payload.get("issues") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                raise ValueError("Jira search stopped before the last page.")
+            batch = payload.get("issues")
             if isinstance(batch, list):
-                issues.extend(issue for issue in batch if isinstance(issue, dict))
-            if not isinstance(payload, dict) or payload.get("isLast") is True:
+                for issue in batch:
+                    if not isinstance(issue, dict):
+                        continue
+                    key = issue.get("key")
+                    if isinstance(key, str):
+                        if key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                    issues.append(issue)
+            if payload.get("isLast") is True:
                 return issues
             nxt = payload.get("nextPageToken")
-            if not isinstance(nxt, str) or not nxt or nxt in seen:
-                return issues
-            seen.add(nxt)
+            if not isinstance(nxt, str) or not nxt or nxt in seen_tokens:
+                raise ValueError("Jira search stopped before the last page.")
+            seen_tokens.add(nxt)
             token = nxt
         raise ValueError("Jira search did not finish within 20 pages.")
 
@@ -228,9 +240,25 @@ class JiraTracker:
         raise UpstreamError("Jira", code, hint=_HTTP_HINTS.get(code)) from None
 
 
+def _origin(base: str) -> str:
+    """https://host[:port]. Nothing else from the configured URL is kept."""
+    parsed = urlparse(base.strip())
+    host = parsed.hostname
+    if parsed.scheme != "https" or not host:
+        raise ConfigError("Live mode cannot start. JIRA_BASE_URL must be an https URL.")
+    if ":" in host:
+        host = f"[{host}]"
+    if parsed.port:
+        return f"https://{host}:{parsed.port}"
+    return f"https://{host}"
+
+
 def _jql(project_key: str, period: Period) -> str:
-    start = period.start.isoformat()
-    end = period.end.isoformat()
+    # Jira reads a date with no zone in the API user's zone, which can differ
+    # from STATUS_TIMEZONE. Ask for one extra day on each side. The local
+    # date filter below is what decides "done this week".
+    start = (period.start - timedelta(days=1)).isoformat()
+    end = (period.end + timedelta(days=1)).isoformat()
     # Build this string once per search and send it unchanged on every page.
     # The page token is tied to the exact JQL text.
     return (
@@ -242,10 +270,8 @@ def _jql(project_key: str, period: Period) -> str:
 
 
 def _path_key(project_key: str) -> str:
-    if not project_key or any(character in project_key for character in '"\\/ \n\r'):
-        raise ProjectNotFound(
-            f"No project {project_key}. Use list_projects to see the keys."
-        )
+    if not is_project_key(project_key):
+        raise ProjectNotFound(unknown_project_message(project_key))
     return project_key
 
 
@@ -329,6 +355,9 @@ def _state(
         category = category_raw["key"].casefold()
     raw_flag = fields.get(flagged_id) if flagged_id else None
     flagged, flag_reason = _flag(raw_flag)
+    # A resolved issue is done, even when it is also flagged.
+    if category == "done":
+        return WorkState.DONE, None
     if name.casefold() in blocked or flagged:
         return WorkState.BLOCKED, flag_reason
     mapped = _CATEGORY_TO_STATE.get(category)
@@ -345,21 +374,18 @@ def _flag(raw: object) -> tuple[bool, str | None]:
 
 
 def _flag_reason(raw: object) -> str | None:
-    if isinstance(raw, dict):
-        for field in ("comment", "text"):
-            value = raw.get(field)
-            if isinstance(value, str) and value.strip():
-                return " ".join(value.split())
-        return None
+    """The Flagged option's value, unless that value is the literal Impediment."""
     if isinstance(raw, list):
         for item in raw:
             reason = _flag_reason(item)
-            if reason and reason.casefold() != "impediment":
+            if reason:
                 return reason
         return None
+    if isinstance(raw, dict):
+        raw = raw.get("value")
     if isinstance(raw, str):
         text = " ".join(raw.split())
-        if text and text.casefold() != "impediment":
+        if text and text != "Impediment":
             return text
     return None
 

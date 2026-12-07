@@ -251,6 +251,158 @@ def test_flagged_field_is_resolved_once_and_is_optional(caplog):
     assert TOKEN not in caplog.text
 
 
+def _search_page(issues: list[dict], *, last: bool = True, token: str | None = None) -> dict:
+    page: dict = {"isLast": last, "issues": issues}
+    if token:
+        page["nextPageToken"] = token
+    return page
+
+
+def _issue(key: str, category: str, when: str, flagged: object = None) -> dict:
+    return {
+        "id": key,
+        "key": key,
+        "fields": {
+            "summary": key,
+            "status": {"name": "Done" if category == "done" else "In Progress", "statusCategory": {"key": category}},
+            "assignee": None,
+            "duedate": None,
+            "resolutiondate": when if category == "done" else None,
+            "updated": when,
+            "customfield_10021": flagged,
+        },
+    }
+
+
+def test_done_this_week_asks_one_day_wider_and_filters_locally():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
+        body = json.loads(request.content)
+        assert "2026-11-29" in body["jql"]
+        assert "2026-12-07" in body["jql"]
+        assert "2026-11-30" not in body["jql"]
+        return httpx.Response(
+            200,
+            json=_search_page(
+                [
+                    _issue("PORTAL-1", "done", "2026-12-06T23:00:00.000+0000"),
+                    _issue("PORTAL-2", "done", "2026-11-29T23:00:00.000+0000"),
+                ]
+            ),
+        )
+
+    keys = [item.key for item in tracker(handler).list_work_items("PORTAL", PERIOD, as_of=AS_OF)]
+
+    assert keys == ["PORTAL-1"]
+
+
+def test_links_and_requests_keep_only_the_scheme_and_host():
+    secret = "url-secret-value"
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        assert request.url.path == "/rest/api/3/project/PORTAL"
+        return httpx.Response(200, json=fixture("project_portal.json"))
+
+    client = tracker(
+        handler,
+        jira_base_url=f"https://alice:{secret}@example.atlassian.net/wiki?token={secret}#part",
+    )
+    projects = client.list_projects()
+
+    assert projects[0].url == "https://example.atlassian.net/browse/PORTAL"
+    assert seen == ["https://example.atlassian.net/rest/api/3/project/PORTAL"]
+    assert secret not in projects[0].url
+    assert secret not in seen[0]
+
+
+def test_a_short_page_is_an_error_and_duplicate_keys_are_dropped():
+    def incomplete(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
+        return httpx.Response(200, json={"isLast": False, "issues": [_issue("PORTAL-1", "new", "2026-12-02T12:00:00.000+0000")]})
+
+    with pytest.raises(ValueError, match="stopped before the last page"):
+        tracker(incomplete).list_work_items("PORTAL", PERIOD, as_of=AS_OF)
+
+    def repeated(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
+        body = json.loads(request.content)
+        if "nextPageToken" not in body:
+            return httpx.Response(
+                200,
+                json=_search_page([_issue("PORTAL-1", "new", "2026-12-02T12:00:00.000+0000")], last=False, token="again"),
+            )
+        return httpx.Response(200, json={"isLast": False, "nextPageToken": "again", "issues": []})
+
+    with pytest.raises(ValueError, match="stopped before the last page"):
+        tracker(repeated).list_work_items("PORTAL", PERIOD, as_of=AS_OF)
+
+    def duplicates(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
+        body = json.loads(request.content)
+        if "nextPageToken" not in body:
+            return httpx.Response(
+                200,
+                json=_search_page([_issue("PORTAL-1", "new", "2026-12-02T12:00:00.000+0000")], last=False, token="page-2"),
+            )
+        return httpx.Response(
+            200,
+            json=_search_page(
+                [
+                    _issue("PORTAL-1", "new", "2026-12-02T12:00:00.000+0000"),
+                    _issue("PORTAL-2", "new", "2026-12-02T12:00:00.000+0000"),
+                ]
+            ),
+        )
+
+    keys = [item.key for item in tracker(duplicates).list_work_items("PORTAL", PERIOD, as_of=AS_OF)]
+    assert keys == ["PORTAL-1", "PORTAL-2"]
+
+
+def test_a_done_issue_is_not_blocked_by_a_flag():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/field":
+            return httpx.Response(200, json=fixture("field_with_flagged.json"))
+        return httpx.Response(
+            200,
+            json=_search_page(
+                [
+                    _issue(
+                        "PORTAL-3",
+                        "done",
+                        "2026-12-02T12:00:00.000+0000",
+                        [{"value": "Waiting on legal"}],
+                    ),
+                    _issue(
+                        "PORTAL-4",
+                        "indeterminate",
+                        "2026-12-02T12:00:00.000+0000",
+                        [{"value": "Impediment"}],
+                    ),
+                    _issue(
+                        "PORTAL-5",
+                        "indeterminate",
+                        "2026-12-02T12:00:00.000+0000",
+                        [{"value": "Waiting on legal"}],
+                    ),
+                ]
+            ),
+        )
+
+    by_key = {item.key: item for item in tracker(handler).list_work_items("PORTAL", PERIOD, as_of=AS_OF)}
+
+    assert by_key["PORTAL-3"].state is WorkState.DONE
+    assert by_key["PORTAL-3"].blocked_reason is None
+    assert by_key["PORTAL-4"].state is WorkState.BLOCKED
+    assert by_key["PORTAL-4"].blocked_reason is None
+    assert by_key["PORTAL-5"].blocked_reason == "Waiting on legal"
+
+
 def test_a_timeout_does_not_include_the_transport_message():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("timed out talking to SECRET-TOKEN-VALUE")

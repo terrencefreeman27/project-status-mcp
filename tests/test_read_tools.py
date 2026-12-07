@@ -144,3 +144,14 @@ def test_an_unknown_project_is_a_tool_error():
     text = result.content[0].text
     assert "project_not_found" in text
     assert "list_projects" in text
+
+
+def test_an_odd_project_key_is_not_repeated():
+    secret = "odd-key-secret"
+    result = run(call(server(), "get_project_status", {"project_key": f"nope\n{secret}"}))
+
+    assert result.is_error is True
+    text = result.content[0].text
+    assert "No project with that key" in text
+    assert secret not in text
+    assert "\n" not in text

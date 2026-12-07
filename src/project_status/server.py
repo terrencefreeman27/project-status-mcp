@@ -10,7 +10,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import ConfigDict, Field, create_model
+from pydantic import ConfigDict, Field, ValidationError, create_model
 
 from project_status.domain.models import ConfirmResult, Preview, Project, StatusSnapshot
 from project_status.errors import StatusError
@@ -206,6 +206,18 @@ def _forbid_unknown_arguments(mcp: MCPServer, name: str) -> None:
     )
     tool.fn_metadata.arg_model = strict
     tool.parameters = strict.model_json_schema(by_alias=True)
+    original = tool.run
+
+    async def run(arguments, context, convert_result=False):
+        try:
+            return await original(arguments, context, convert_result=convert_result)
+        except ToolError as exc:
+            if isinstance(exc.__cause__, ValidationError):
+                raise ToolError("confirm_action accepts only approval_token.") from None
+            raise
+
+    # Tool is a pydantic model. `run` is a method, not a field.
+    object.__setattr__(tool, "run", run)
 
 
 def main() -> None:

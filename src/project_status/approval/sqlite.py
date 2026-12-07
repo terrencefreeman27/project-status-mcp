@@ -11,6 +11,7 @@ to a process that stopped mid-confirm. They become `partial` and are never
 run again. Run one server process per database file.
 """
 
+import os
 import secrets
 import sqlite3
 import threading
@@ -48,6 +49,7 @@ class SqliteApprovalStore:
         self._path = Path(path)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(self._path.parent, 0o700)
             # isolation_level None: this connection commits only when we say so.
             self._conn = sqlite3.connect(
                 self._path,
@@ -55,6 +57,7 @@ class SqliteApprovalStore:
                 isolation_level=None,
                 check_same_thread=False,
             )
+            os.chmod(self._path, 0o600)
         except (OSError, sqlite3.Error):
             raise ConfigError(
                 "Live mode cannot start. STATUS_DB_PATH could not be opened."
@@ -221,7 +224,7 @@ class SqliteApprovalStore:
             "SELECT token, plan_json FROM approvals WHERE state = 'executing'"
         ).fetchall()
         for token, plan_json in rows:
-            plan = ActionPlan.model_validate_json(plan_json)
+            detail = _interrupted_text(plan_json)
             result = ConfirmResult(
                 approval_token=token,
                 outcome=ConfirmOutcome.PARTIAL,
@@ -229,7 +232,7 @@ class SqliteApprovalStore:
                     ActionResult(
                         kind="interrupted",
                         ok=False,
-                        detail=_interrupted_detail(plan),
+                        detail=detail,
                     ),
                 ),
             )
@@ -280,6 +283,18 @@ class SqliteApprovalStore:
 def _stamp(value: datetime) -> str:
     """UTC timestamp that sorts in time order. Used only for the claim check."""
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _interrupted_text(plan_json: str) -> str:
+    """A safe sentence. A plan that will not parse does not get into the error."""
+    try:
+        plan = ActionPlan.model_validate_json(plan_json)
+    except Exception:
+        return (
+            "This preview may have landed - check the sheet and the channel "
+            "before previewing again. It will not be run again."
+        )
+    return _interrupted_detail(plan)
 
 
 def _interrupted_detail(plan: ActionPlan) -> str:

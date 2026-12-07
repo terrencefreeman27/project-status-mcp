@@ -249,8 +249,8 @@ States: `pending`, `executing`, `completed`, `partial`.
 2. `claim`. On `PlanExpired`, `PlanNotFound`, or `PlanInProgress`, raise. The messages are fixed: expired and unknown both say to run the preview again and that nothing was written; in progress says to call `confirm_action` again with the same token and not to start a new preview.
 3. Run the stored actions in order. Log, then chat. Pass the stored spreadsheet id and the stored message. Do not rebuild them.
 4. If an action returns, record its receipt, then continue.
-5. If `DestinationMismatch` is raised before any write has succeeded, `release` the plan and raise. Confirm can be tried again after the configuration is fixed. A wrong channel or spreadsheet id raises before the request. Slack's auth, scope, and channel refusals also raise it, because those responses mean the message was not accepted.
-6. Every other exception, including the first action and exceptions that are not `StatusError`, closes the plan as partial. The detail says the attempt may have landed and names the sheet or channel to check. It does not include the exception text. `plan_in_progress` then means a confirm is actually running.
+5. If nothing could have been written yet, `release` the plan and raise. That covers a wrong channel or spreadsheet, a Slack refusal before the message is accepted, a configuration or sign-in failure before the request, and a Sheets header read that fails. Confirm can be tried again. The error names the service and the status code, or the setting to fix, and does not include a body or a token.
+6. A POST that may have landed, and any other exception after a write was attempted, closes the plan as partial. The detail says the attempt may have landed and names the sheet or channel to check. It does not include the exception text. If storing that result fails, the plan is still closed as partial instead of being left executing. `plan_in_progress` then means a confirm is actually running.
 7. If `claim` raises `PlanClosed`, recall again and return the stored result when there is one. That covers a confirm that finishes between the first recall and the claim.
 8. If the log succeeded and a later action fails, the detail says the row is already written. A chat failure may have landed, so the detail does not claim the post did not happen. A `DestinationMismatch` on that later action includes the mismatch message and says the chat post was not sent. A chat-only retry is a new preview.
 9. If every action returned, `complete` and return outcome `completed`.
@@ -279,7 +279,7 @@ The SQLite store records `executing` when `claim` commits, which is before the s
 
 When the tools are registered, `StatusError` becomes `ToolError(str(exc))` at that boundary. The model sees `code: message`. A partial confirm is not an error. It is a returned `ConfirmResult`, because a raised `ToolError` would drop the structured result.
 
-Any other exception is left for the SDK. The client sees a generic tool failure. The server log gets the traceback. Adapter code must not put tokens or response bodies on those exceptions either.
+`confirm_action` rejects any argument other than `approval_token` with the sentence `confirm_action accepts only approval_token.` The rejected values are not repeated. A project key that is not an uppercase key of at most 20 characters is not copied into an error or a log line. Any other unexpected exception stays out of the client message. The server log gets the traceback. Adapter code must not put tokens or response bodies on those exceptions either.
 
 Input that fails the schema (a bad date, a note that is too long once it is a tool argument) is rejected by the SDK before the function runs. That is the one validator for tool arguments. Domain validators are for objects the program builds itself.
 
@@ -314,7 +314,7 @@ The service-account file is the Google credential. The spreadsheet is shared wit
 
 `STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, it builds the Jira tracker, the Sheets log, the Slack chat, and the SQLite store. Construction does not call the network. Confirm still goes through a real preview token, so the habit matches live mode.
 
-Sample dates are offsets from the clock and timezone passed into `DemoTracker`, not hard-coded calendar days, so "done this week" still falls in the current week next month. The adapter does not call `datetime.now`.
+Sample dates are offsets from the `as_of` instant of the request, in the timezone passed into `DemoTracker`. They are not hard-coded calendar days, so "done this week" still falls in the current week next month. "Due today" uses that same timezone, which is `STATUS_TIMEZONE` and defaults to UTC. The adapter does not call `datetime.now`.
 
 Northwind Portal (`PORTAL`) is a website rewrite. Harbor Billing (`BILL`) is an invoice migration. Each board has the usual to-do, in-progress, blocked, and done-this-week items. The sample also includes messy records: a blank title, a missing assignee, a blocker with no reason, vendor-style statuses such as `In Review` and `Waiting for legal`, and a done item from an earlier week that the working set leaves out. A status that is not in the demo map raises an error instead of being stored as to-do. The default boards only use mapped statuses.
 

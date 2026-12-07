@@ -4,7 +4,7 @@
 their destination ids. It does not call `append` or `post`.
 
 `confirm_action` does not take a tracker. It runs the stored plan.
-`release` is called only when a destination check fails before any write.
+`release` is called when nothing could have been written yet.
 """
 
 from datetime import date, datetime, timedelta
@@ -23,7 +23,14 @@ from project_status.domain.models import (
     Preview,
     require_aware,
 )
-from project_status.errors import DestinationMismatch, NoDestination, PlanClosed
+from project_status.errors import (
+    ConfigError,
+    DestinationMismatch,
+    NoDestination,
+    PlanClosed,
+    StatusError,
+    UpstreamError,
+)
 from project_status.ports.chat import Chat
 from project_status.ports.status_log import StatusLog
 from project_status.ports.tracker import Tracker
@@ -96,9 +103,8 @@ def confirm_action(
     """Run the plan stored for `approval_token`, or return the result already stored.
 
     There is no tracker argument. Counts and text come from the stored plan.
-    `release` runs only when a destination check fails before any write.
-    Any other failure closes the plan. The result names the sheet or channel
-    to check and does not include the exception text.
+    `release` runs when nothing could have been written yet. A POST that may
+    have landed closes the plan. The stored detail does not include exception text.
     """
     prior = approvals.recall(approval_token)
     if prior is not None:
@@ -115,25 +121,18 @@ def confirm_action(
     for action in plan.actions:
         try:
             results.append(_execute(action, status_log, chat))
-        except DestinationMismatch as exc:
-            if not results:
+        except Exception as exc:
+            if _nothing_was_written(exc, results):
                 approvals.release(approval_token)
                 raise
-            results.append(
-                ActionResult(
-                    kind=action.kind,
-                    ok=False,
-                    detail=_mismatch_after_write(logged, exc.message),
-                )
-            )
-            return _close_partial(approvals, approval_token, results)
-        except Exception:
-            # Any other failure, including the first action, may have landed.
-            # The detail is ours. The exception text can hold a secret, so it
-            # stays out of the result and out of the tool error.
-            results.append(
-                ActionResult(kind=action.kind, ok=False, detail=_may_have_landed(action, logged))
-            )
+            if _stopped_before_a_write(exc):
+                message = exc.message if isinstance(exc, StatusError) else ""
+                detail = _mismatch_after_write(logged, message)
+            else:
+                # A POST, or an unknown failure, may have landed.
+                # The detail is ours. The exception text can hold a secret.
+                detail = _may_have_landed(action, logged)
+            results.append(ActionResult(kind=action.kind, ok=False, detail=detail))
             return _close_partial(approvals, approval_token, results)
         if isinstance(action, AppendStatusRow):
             logged = action
@@ -142,8 +141,7 @@ def confirm_action(
         outcome=ConfirmOutcome.COMPLETED,
         results=tuple(results),
     )
-    approvals.complete(approval_token, result)
-    return result
+    return _store_result(approvals, approval_token, result)
 
 
 def _may_have_landed(action: PlannedAction, logged: AppendStatusRow | None) -> str:
@@ -185,6 +183,48 @@ def _execute(action: PlannedAction, status_log: StatusLog, chat: Chat) -> Action
     return ActionResult(kind=action.kind, ok=True, detail=receipt)
 
 
+def _nothing_was_written(exc: BaseException, results: list[ActionResult]) -> bool:
+    return not results and _stopped_before_a_write(exc)
+
+
+def _stopped_before_a_write(exc: BaseException) -> bool:
+    """True when this action cannot have reached a sheet or chat write."""
+    if isinstance(exc, (DestinationMismatch, ConfigError)):
+        return True
+    return isinstance(exc, UpstreamError) and exc.before_write
+
+
+def _store_result(
+    approvals: ApprovalStore,
+    approval_token: str,
+    result: ConfirmResult,
+) -> ConfirmResult:
+    """Record `result`. A failure here must not leave the plan executing."""
+    try:
+        if result.outcome is ConfirmOutcome.COMPLETED:
+            approvals.complete(approval_token, result)
+        else:
+            approvals.close_partial(approval_token, result)
+        return result
+    except Exception:
+        fallback = ConfirmResult(
+            approval_token=approval_token,
+            outcome=ConfirmOutcome.PARTIAL,
+            results=(
+                ActionResult(
+                    kind="record",
+                    ok=False,
+                    detail=(
+                        "This preview may have landed - check the sheet and the channel "
+                        "before previewing again. It will not be run again."
+                    ),
+                ),
+            ),
+        )
+        approvals.close_partial(approval_token, fallback)
+        return fallback
+
+
 def _close_partial(
     approvals: ApprovalStore,
     approval_token: str,
@@ -195,5 +235,4 @@ def _close_partial(
         outcome=ConfirmOutcome.PARTIAL,
         results=tuple(results),
     )
-    approvals.close_partial(approval_token, result)
-    return result
+    return _store_result(approvals, approval_token, result)

@@ -307,6 +307,57 @@ def test_a_restart_keeps_a_pending_plan_and_closes_an_executing_one(tmp_path: Pa
     assert third.recall(executing_token) == recovered
 
 
+def test_the_database_file_and_directory_are_private(tmp_path: Path):
+    import stat
+
+    directory = tmp_path / "data"
+    directory.mkdir()
+    directory.chmod(0o755)
+    path = directory / "approvals.sqlite3"
+    path.touch()
+    path.chmod(0o644)
+
+    store = SqliteApprovalStore(path)
+    store.close()
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_an_unreadable_executing_plan_is_closed_without_its_json(tmp_path: Path):
+    import sqlite3
+
+    path = tmp_path / "data" / "approvals.sqlite3"
+    first = SqliteApprovalStore(path)
+    good = first.put(sample_plan())
+    first.claim(good, BEFORE)
+    first.close()
+    secret = "stored-plan-secret"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        """
+        INSERT INTO approvals (token, state, expires_at, plan_json)
+        VALUES ('broken-token', 'executing', '2099-01-01T00:00:00.000000Z', ?)
+        """,
+        (secret,),
+    )
+    connection.commit()
+    connection.close()
+
+    second = SqliteApprovalStore(path)
+    broken = second.recall("broken-token")
+    kept = second.recall(good)
+
+    assert broken is not None
+    assert "may have landed" in broken.results[0].detail
+    assert secret not in broken.results[0].detail
+    assert kept is not None
+    assert "demo-sheet" in kept.results[0].detail
+    assert secret not in kept.results[0].detail
+    with pytest.raises(PlanClosed):
+        second.claim("broken-token", BEFORE)
+
+
 def test_a_restart_replays_a_finished_plan_after_it_expires(tmp_path: Path):
     path = tmp_path / "approvals.sqlite3"
     first = SqliteApprovalStore(path)

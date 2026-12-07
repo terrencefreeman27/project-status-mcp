@@ -5,6 +5,8 @@ import threading
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from mcp import Client
 from mcp.server import MCPServer
 
@@ -482,6 +484,41 @@ def test_replay_after_the_deadline_does_not_write_again():
     assert len(chat.messages()) == 1
 
 
+def test_recording_the_result_cannot_leave_the_plan_executing():
+    class CompleteBreaks(InMemoryApprovalStore):
+        def complete(self, token: str, result: ConfirmResult) -> None:
+            raise RuntimeError("disk SECRET-STORE")
+
+    log = DemoStatusLog()
+    chat = DemoChat()
+    approvals = CompleteBreaks()
+    app, _clock = make_app(status_log=log, chat=chat, approvals=approvals)
+    preview = preview_status_update(
+        app.tracker,
+        app.status_log,
+        app.chat,
+        approvals,
+        project_key="PORTAL",
+        post_to_log=True,
+        post_to_chat=True,
+        note=None,
+        as_of=NOW,
+        zone=ZoneInfo(ZONE_NAME),
+        ttl_seconds=1800,
+    )
+
+    result = confirm_action(approvals, log, chat, preview.approval_token, as_of=NOW)
+
+    assert result.outcome is ConfirmOutcome.PARTIAL
+    assert "may have landed" in result.results[0].detail
+    assert "SECRET-STORE" not in str(result)
+    assert approvals.recall(preview.approval_token) == result
+    with pytest.raises(PlanClosed):
+        approvals.claim(preview.approval_token, NOW)
+    assert len(log.rows()) == 1
+    assert len(chat.messages()) == 1
+
+
 def test_confirm_rejects_arguments_that_would_change_the_plan():
     log = DemoStatusLog()
     chat = DemoChat()
@@ -504,7 +541,8 @@ def test_confirm_rejects_arguments_that_would_change_the_plan():
     )
 
     assert result.is_error is True
-    assert "note" in text_of(result).lower() or "extra" in text_of(result).lower()
+    assert text_of(result) == "confirm_action accepts only approval_token."
+    assert "SECRET-NOTE" not in text_of(result)
     assert log.rows() == ()
     assert chat.messages() == ()
 

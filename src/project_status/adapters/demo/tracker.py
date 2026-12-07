@@ -12,6 +12,7 @@ from project_status.adapters.demo.sample import DEMO_PROJECTS, SAMPLE_RECORDS, D
 from project_status.domain.models import Period, Project, WorkItem, WorkState
 from project_status.domain.snapshot import local_date
 from project_status.errors import ProjectNotFound
+from project_status.keys import unknown_project_message
 
 
 class DemoTracker:
@@ -40,9 +41,7 @@ class DemoTracker:
         """
         known = {project.key for project in DEMO_PROJECTS}
         if project_key not in known:
-            raise ProjectNotFound(
-                f"No project {project_key}. Use list_projects to see the keys."
-            )
+            raise ProjectNotFound(unknown_project_message(project_key))
         items: list[WorkItem] = []
         for record in self._records:
             if record.project_key != project_key:

@@ -67,7 +67,9 @@ A second confirm with the same token returns the same result and does not write 
 
 In live mode the plan is stored in SQLite before the write. If the process stops while a confirm is in progress, the next startup marks that plan partial and does not run it. Check the sheet and the channel, then start a new preview if you still need the update.
 
-## Demo mode in about two minutes
+## Demo mode quickstart
+
+Target: about two minutes from a fresh checkout to the first answer. That duration has not been measured.
 
 From the repository root:
 
@@ -102,7 +104,7 @@ Put that object in the MCP config for the client you use:
 - Claude Code: `.mcp.json` in the project.
 - Cursor: `.cursor/mcp.json` in the project, or Cursor Settings, MCP.
 
-Then follow [docs/DEMO.md](docs/DEMO.md). The sample projects are Northwind Portal (`PORTAL`) and Harbor Billing (`BILL`). Confirm writes to an in-memory sheet and channel, not to Google or Slack.
+Then follow [docs/DEMO.md](docs/DEMO.md). The script's target length is about a minute. It has not been timed. The sample projects are Northwind Portal (`PORTAL`) and Harbor Billing (`BILL`). Confirm writes to an in-memory sheet and channel, not to Google or Slack. A due date of today follows `STATUS_TIMEZONE`, which defaults to UTC.
 
 ## Live setup
 
@@ -116,7 +118,7 @@ One process should use a given `STATUS_DB_PATH`. A second process would treat th
 2. Set `JIRA_BASE_URL` to the site, such as `https://your-site.atlassian.net`. It must be `https`.
 3. Set `JIRA_EMAIL` to the Atlassian account email, and `JIRA_API_TOKEN` to the token.
 4. Set `JIRA_PROJECT_KEYS` to the project keys this server may read, separated by commas.
-5. Optional: `JIRA_BLOCKED_STATUSES` lists status names that mean blocked. The default is `Blocked`. An issue is also blocked when its Flagged field is set. The field id is looked up by the name Flagged on that site.
+5. Optional: `JIRA_BLOCKED_STATUSES` lists status names that mean blocked. The default is `Blocked`. An issue is also blocked when its Flagged field is set. The field id is looked up by the name Flagged on that site. A resolved issue stays done even if it is flagged. The flag's reason is the option value, except the literal Impediment.
 
 ### Google Sheets
 
@@ -141,7 +143,7 @@ One process should use a given `STATUS_DB_PATH`. A second process would treat th
 | Variable | Default | Required for live |
 | --- | --- | --- |
 | `STATUS_MODE` | `demo` | Use `live` for Jira, Sheets, and Slack. |
-| `STATUS_TIMEZONE` | `UTC` | No. IANA name. The week is Monday through Sunday in this zone. |
+| `STATUS_TIMEZONE` | `UTC` | No. IANA name. The week is Monday through Sunday in this zone. "Due today" uses this zone, so the default UTC can differ from a local calendar. |
 | `STATUS_APPROVAL_TTL_SECONDS` | `1800` | No. How long a new preview can be confirmed. |
 | `STATUS_DB_PATH` | `./data/approvals.sqlite3` | No. Live plans only. Demo does not open this file. |
 | `JIRA_BASE_URL` | empty | Yes. `https` URL of the site. |

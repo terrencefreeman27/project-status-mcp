@@ -22,7 +22,7 @@ class DemoStatusLog:
                 f"but this demo log writes to {DEMO_SPREADSHEET_ID}."
             )
         self._rows.append(row)
-        return f"appended row {len(self._rows)}"
+        return f"appended row {len(self._rows)} on sheet {DEMO_SPREADSHEET_ID}"
 
     def rows(self) -> tuple[StatusLogRow, ...]:
         """Rows written so far, oldest first."""

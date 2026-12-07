@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from project_status.domain.models import Project, StatusSnapshot, require_aware
 from project_status.domain.snapshot import build_snapshot, iso_week_containing, local_date
 from project_status.errors import ProjectNotFound
+from project_status.keys import unknown_project_message
 from project_status.ports.tracker import Tracker
 
 
@@ -39,4 +40,4 @@ def _project(tracker: Tracker, project_key: str) -> Project:
     for project in tracker.list_projects():
         if project.key == project_key:
             return project
-    raise ProjectNotFound(f"No project {project_key}. Use list_projects to see the keys.")
+    raise ProjectNotFound(unknown_project_message(project_key))

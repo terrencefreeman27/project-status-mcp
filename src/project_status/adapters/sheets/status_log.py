@@ -88,16 +88,16 @@ class SheetsStatusLog:
         return f"appended {where} on sheet {spreadsheet_id} tab {self._tab}"
 
     def _read_header(self) -> list[str] | None:
-        response = self._send("GET", self._range("1:1"))
+        response = self._send("GET", self._range("1:1"), before_write=True)
         if response.status_code == 400:
             return None
-        self._raise_for_status(response)
+        self._raise_for_status(response, before_write=True)
         try:
             payload = response.json()
         except ValueError:
-            raise UpstreamError("Sheets", response.status_code) from None
+            raise UpstreamError("Sheets", response.status_code, before_write=True) from None
         if not isinstance(payload, dict):
-            raise UpstreamError("Sheets", response.status_code)
+            raise UpstreamError("Sheets", response.status_code, before_write=True)
         values = payload.get("values")
         if not isinstance(values, list) or not values or not isinstance(values[0], list):
             return []
@@ -112,8 +112,9 @@ class SheetsStatusLog:
             f"{self._range('A1')}:append",
             params={"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"},
             json_body={"values": rows},
+            before_write=False,
         )
-        self._raise_for_status(response)
+        self._raise_for_status(response, before_write=False)
         try:
             payload = response.json()
         except ValueError:
@@ -133,6 +134,7 @@ class SheetsStatusLog:
         *,
         params: dict | None = None,
         json_body: dict | None = None,
+        before_write: bool = False,
     ) -> httpx.Response:
         url = f"{_SHEETS}/{quote(self._spreadsheet_id, safe='')}/values/{value_range}"
         try:
@@ -148,9 +150,9 @@ class SheetsStatusLog:
                 timeout=self._timeout,
             )
         except httpx.TimeoutException:
-            raise UpstreamError("Sheets", 408) from None
+            raise UpstreamError("Sheets", 408, before_write=before_write) from None
         except httpx.HTTPError:
-            raise UpstreamError("Sheets", 503) from None
+            raise UpstreamError("Sheets", 503, before_write=before_write) from None
 
     def _bearer(self) -> str:
         if self._access_token:
@@ -176,15 +178,19 @@ class SheetsStatusLog:
             ) from None
         token = credentials.token
         if not isinstance(token, str) or not token:
-            raise UpstreamError("Sheets", 401, hint="Check GOOGLE_SERVICE_ACCOUNT_FILE.")
+            raise UpstreamError(
+                "Sheets", 401, hint="Check GOOGLE_SERVICE_ACCOUNT_FILE.", before_write=True
+            )
         self._access_token = token
         return token
 
-    def _raise_for_status(self, response: httpx.Response) -> None:
+    def _raise_for_status(self, response: httpx.Response, *, before_write: bool) -> None:
         code = response.status_code
         if code < 400:
             return
-        raise UpstreamError("Sheets", code, hint=_HTTP_HINTS.get(code)) from None
+        raise UpstreamError(
+            "Sheets", code, hint=_HTTP_HINTS.get(code), before_write=before_write
+        ) from None
 
 
 class _TokenResponse:
@@ -223,9 +229,9 @@ class _TokenRequest:
                 timeout=self._timeout,
             )
         except httpx.TimeoutException:
-            raise UpstreamError("Sheets", 408) from None
+            raise UpstreamError("Sheets", 408, before_write=True) from None
         except httpx.HTTPError:
-            raise UpstreamError("Sheets", 503) from None
+            raise UpstreamError("Sheets", 503, before_write=True) from None
         return _TokenResponse(response)
 
 

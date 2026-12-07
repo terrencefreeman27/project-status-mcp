@@ -156,9 +156,9 @@ def test_status_log_stores_the_row_it_is_given():
     row = _row(note="Footer copy is still with legal.")
 
     assert log.destination_id() == DEMO_SPREADSHEET_ID
-    assert log.append(DEMO_SPREADSHEET_ID, row) == "appended row 1"
+    assert log.append(DEMO_SPREADSHEET_ID, row) == "appended row 1 on sheet demo-sheet"
     assert log.rows() == (row,)
-    assert log.append(DEMO_SPREADSHEET_ID, row) == "appended row 2"
+    assert log.append(DEMO_SPREADSHEET_ID, row) == "appended row 2 on sheet demo-sheet"
     assert len(log.rows()) == 2
 
 

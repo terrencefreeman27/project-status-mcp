@@ -40,6 +40,49 @@ def test_sheets_tab_name_can_be_set_and_blank_uses_the_default():
     assert "Weekly" in repr(named)
 
 
+def test_jira_base_url_and_project_keys_do_not_echo_odd_values(tmp_path: Path):
+    secret = "url-secret-value"
+    credential = tmp_path / "service-account.json"
+    credential.write_text('{"type": "service_account"}', encoding="utf-8")
+
+    with pytest.raises(ConfigError) as caught:
+        load_settings(
+            {
+                "STATUS_MODE": "live",
+                "JIRA_BASE_URL": f"https://alice:{secret}@example.atlassian.net/wiki?token={secret}#part",
+                "JIRA_EMAIL": "you@example.com",
+                "JIRA_API_TOKEN": "token",
+                "JIRA_PROJECT_KEYS": f"PORTAL, not a key {secret}",
+                "GOOGLE_SERVICE_ACCOUNT_FILE": str(credential),
+                "SHEETS_SPREADSHEET_ID": "sheet-123",
+                "SLACK_BOT_TOKEN": "xoxb-token",
+                "SLACK_CHANNEL_ID": "C0123456789",
+            }
+        )
+
+    message = str(caught.value)
+    assert "no user, password, path, query, or fragment" in message
+    assert "uppercase project key" in message
+    assert secret not in message
+    assert "alice" not in message
+
+    accepted = load_settings(
+        {
+            "STATUS_MODE": "live",
+            "JIRA_BASE_URL": "https://example.atlassian.net/",
+            "JIRA_EMAIL": "you@example.com",
+            "JIRA_API_TOKEN": "token",
+            "JIRA_PROJECT_KEYS": "PORTAL",
+            "GOOGLE_SERVICE_ACCOUNT_FILE": str(credential),
+            "SHEETS_SPREADSHEET_ID": "sheet-123",
+            "SLACK_BOT_TOKEN": "xoxb-token",
+            "SLACK_CHANNEL_ID": "C0123456789",
+            "STATUS_DB_PATH": str(tmp_path / "ok.sqlite3"),
+        }
+    )
+    assert accepted.jira_base_url == "https://example.atlassian.net/"
+
+
 def test_db_path_defaults_and_can_be_set():
     assert load_settings({}).db_path == "./data/approvals.sqlite3"
     assert load_settings({"STATUS_DB_PATH": "   "}).db_path == "./data/approvals.sqlite3"

@@ -323,3 +323,79 @@ def test_a_bad_service_account_file_names_the_variable_only(tmp_path: Path):
     assert SECRET_KEY not in str(caught.value)
     assert ACCOUNT_EMAIL not in str(caught.value)
     assert script.requests == []
+
+
+def _sheet_plan() -> ActionPlan:
+    project = Project(key="PORTAL", name="Northwind Portal")
+    snapshot = build_snapshot(project, [], as_of=AS_OF, zone=ZoneInfo("UTC"))
+    return ActionPlan(
+        project_key="PORTAL",
+        snapshot=snapshot,
+        actions=(AppendStatusRow(spreadsheet_id=SHEET, row=sample_row()),),
+        created_at=AS_OF,
+        expires_at=AS_OF + timedelta(minutes=30),
+    )
+
+
+class _QuietChat:
+    def destination_id(self) -> str:
+        return "C0"
+
+    def post(self, message: object) -> str:
+        raise AssertionError("chat was called")
+
+
+def test_a_sign_in_failure_releases_the_plan(tmp_path: Path):
+    path = tmp_path / "service-account.json"
+    path.write_text(
+        json.dumps({"type": "service_account", "private_key": SECRET_KEY}),
+        encoding="utf-8",
+    )
+    script = Script([])
+    client = httpx.Client(transport=httpx.MockTransport(script))
+    sheet = SheetsStatusLog(settings(google_service_account_file=str(path)), client=client)
+    store = InMemoryApprovalStore()
+    token = store.put(_sheet_plan())
+
+    with pytest.raises(ConfigError, match="GOOGLE_SERVICE_ACCOUNT_FILE") as caught:
+        confirm_action(store, sheet, _QuietChat(), token, as_of=AS_OF)
+
+    assert SECRET_KEY not in str(caught.value)
+    assert store.recall(token) is None
+    assert script.requests == []
+
+
+def test_a_header_read_failure_releases_the_plan():
+    script = Script([httpx.Response(403, json={"error": TOKEN})])
+    store = InMemoryApprovalStore()
+    token = store.put(_sheet_plan())
+
+    with pytest.raises(UpstreamError, match="HTTP 403") as caught:
+        confirm_action(store, log(script), _QuietChat(), token, as_of=AS_OF)
+
+    assert "GOOGLE_SERVICE_ACCOUNT_FILE" in str(caught.value)
+    assert TOKEN not in str(caught.value)
+    assert store.recall(token) is None
+    assert [request.method for request in script.requests] == ["GET"]
+    claimed = store.claim(token, AS_OF)
+    store.release(token)
+    assert claimed.project_key == "PORTAL"
+
+
+def test_a_post_failure_closes_the_plan():
+    script = Script(
+        [
+            httpx.Response(200, json={"values": [list(STATUS_LOG_HEADERS)]}),
+            httpx.Response(500, json={"error": TOKEN}),
+        ]
+    )
+    store = InMemoryApprovalStore()
+    token = store.put(_sheet_plan())
+
+    result = confirm_action(store, log(script), _QuietChat(), token, as_of=AS_OF)
+
+    assert result.outcome.value == "partial"
+    assert "may have landed" in result.results[0].detail
+    assert TOKEN not in result.results[0].detail
+    assert store.recall(token) == result
+    assert [request.method for request in script.requests] == ["GET", "POST"]
