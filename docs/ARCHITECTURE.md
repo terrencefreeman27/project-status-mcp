@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code so far answers "where are we?" and can preview and confirm a weekly update against demo data. There are no Jira, Sheets, or Slack clients. The build plan at the bottom is the rest of the work.
+This document is the design for the whole server. The code answers "where are we?" and can preview and confirm a weekly update. Demo mode uses sample data. Live mode reads Jira, appends to Google Sheets, posts to Slack, and stores approval plans in SQLite.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -27,7 +27,7 @@ Each piece of state has one owner. Each task has one function. The assistant see
 | `services.update` | Build a plan, or run a plan already stored. |
 | `wiring.build_app` | Choose demo or live implementations and read the clock. |
 
-Nothing else reads `os.environ`. Nothing else calls `datetime.now`. Adapters do not count, and they do not rewrite a row or a message they were given. MCP tool functions do not call adapters. They call the service functions, and the service functions call the ports.
+Nothing else reads `os.environ`. Nothing else calls `datetime.now`. Adapters do not count. They do not change the stored plan. The Sheets adapter quote-prefixes formula-like cells, and the Slack adapter escapes `&`, `<`, and `>` at send time. MCP tool functions do not call adapters. They call the service functions, and the service functions call the ports.
 
 A plan is complete before it is stored. It already contains the counts, the row, the chat text, the spreadsheet id, and the channel id. Confirm does not read the tracker again, does not render again, and does not take a channel or a note as an argument. Changing the note means running the preview again, which makes a new plan.
 
@@ -224,7 +224,7 @@ The Jira adapter maps `statusCategory.key` (`new`, `indeterminate`, `done`) and 
 
 ## Preview and approve
 
-`ApprovalStore` is the only object that keeps plans. The interface is `src/project_status/approval/store.py`. `InMemoryApprovalStore` is the process-local implementation. Plans are not written to disk, so a restart drops them and they cannot show up in a backup.
+`ApprovalStore` is the only object that keeps plans. The interface is `src/project_status/approval/store.py`. Demo mode uses `InMemoryApprovalStore`, which forgets everything when the process stops. Live mode uses `SqliteApprovalStore` at `STATUS_DB_PATH` (default `./data/approvals.sqlite3`). The `data/` directory is gitignored. One server process should open that file.
 
 `put` stores a plan and returns a new token from `secrets.token_urlsafe(32)`. Callers do not invent tokens. The deadline is `plan.expires_at`, chosen at preview from the clock plus `STATUS_APPROVAL_TTL_SECONDS` (default 1800). Changing the environment later does not extend a token already issued.
 
@@ -257,9 +257,9 @@ States: `pending`, `executing`, `completed`, `partial`.
 
 `UpstreamError` is built from a service name and an HTTP status code only. Confirm does not paste that text into the result.
 
-`claim` is the single-flight lock. Two confirms at once: one runs, the other gets `PlanInProgress`.
+`claim` is the single-flight lock. Two confirms at once: one runs, the other gets `PlanInProgress`. In SQLite that lock is one statement: `UPDATE ... WHERE state = 'pending' AND expires_at > ?`. A second caller changes zero rows.
 
-Crash window, stated plainly: the first store is in memory. If the process dies after Sheets or Slack has accepted a write and before `complete` or `close_partial`, the plan is gone on restart. Confirm cannot dedupe that. The person looks at the sheet and the channel before previewing again. A durable store is listed under possible later work and should land before this is pointed at a real team channel by anyone other than the person demoing it.
+The SQLite store records `executing` when `claim` commits, which is before the sheet or chat write. A finished result is stored in the same file and is returned after a restart, including after `expires_at` has passed. Opening the file marks every plan still `executing` as `partial`, with a result that says the write may have landed and names the sheet or channel from the stored plan. That plan is not run again. The person checks the sheet and the channel before starting a new preview.
 
 ## Errors
 
@@ -292,6 +292,7 @@ Input that fails the schema (a bad date, a note that is too long once it is a to
 | `STATUS_MODE` | `demo` | `demo` or `live`. |
 | `STATUS_TIMEZONE` | `UTC` | Which civil day a timestamp falls on. IANA name. |
 | `STATUS_APPROVAL_TTL_SECONDS` | `1800` | Lifetime of a new preview. Whole number, greater than zero. |
+| `STATUS_DB_PATH` | `./data/approvals.sqlite3` | Optional. Live approval plans. Demo mode does not open it. |
 | `JIRA_BASE_URL` | empty | Site, such as `https://example.atlassian.net`. |
 | `JIRA_EMAIL` | empty | Account email for the API token. |
 | `JIRA_API_TOKEN` | empty | Jira Cloud API token. |
@@ -303,15 +304,15 @@ Input that fails the schema (a bad date, a note that is too long once it is a to
 | `SLACK_BOT_TOKEN` | empty | Bot token. |
 | `SLACK_CHANNEL_ID` | empty | The one channel. |
 
-Empty strings count as missing. Live mode checks every Jira, Sheets, and Slack variable before any adapter is constructed and before any network call. One error lists every problem, each by variable name: missing values, a Jira URL that is not `https`, an email that does not look like an email, duplicate project keys, a Slack token that does not start with `xoxb-`, and a Google credential path that is missing or not a JSON object. The error never includes the value. Demo mode does not run these checks, so stray live values are ignored. `repr(Settings)` prints `set` or `missing` for the URL, the email, both tokens, and the service-account path. It does not print their values. Do not log `Settings`, `os.environ`, or request headers. `JIRA_BLOCKED_STATUSES` and `SHEETS_TAB_NAME` are optional. A complete live configuration builds the Jira tracker, the Sheets log, and the Slack chat, and does not call those services during startup.
+Empty strings count as missing. Live mode checks every Jira, Sheets, and Slack variable before any adapter is constructed and before any network call. One error lists every problem, each by variable name: missing values, a Jira URL that is not `https`, an email that does not look like an email, duplicate project keys, a Slack token that does not start with `xoxb-`, and a Google credential path that is missing or not a JSON object. The error never includes the value. Demo mode does not run these checks, so stray live values are ignored. `repr(Settings)` prints `set` or `missing` for the URL, the email, both tokens, and the service-account path. It does not print their values. Do not log `Settings`, `os.environ`, or request headers. `JIRA_BLOCKED_STATUSES`, `SHEETS_TAB_NAME`, and `STATUS_DB_PATH` are optional. A complete live configuration builds the Jira tracker, the Sheets log, the Slack chat, and the SQLite approval store. Construction does not call Jira, Sheets, or Slack.
 
 The service-account file is the Google credential. The spreadsheet is shared with that account. One spreadsheet and one channel are bound when the app is built. The plan records those ids so confirm can refuse if the process in front of it is bound to something else.
 
-`.env.example` lists every name. `.gitignore` ignores `.env`.
+`.env.example` lists every name. `.gitignore` ignores `.env` and `data/`.
 
 ## Demo mode
 
-`STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, it builds the Jira tracker, the Sheets log, and the Slack chat. Construction does not call the network. Confirm still goes through a real preview token, so the habit matches live mode.
+`STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, it builds the Jira tracker, the Sheets log, the Slack chat, and the SQLite store. Construction does not call the network. Confirm still goes through a real preview token, so the habit matches live mode.
 
 Sample dates are offsets from the clock and timezone passed into `DemoTracker`, not hard-coded calendar days, so "done this week" still falls in the current week next month. The adapter does not call `datetime.now`.
 
@@ -321,7 +322,7 @@ The demo log and the demo chat keep their rows and messages in memory, and they 
 
 ## How time saved will be measured
 
-Not built yet. The protocol, so the number later means something:
+The method is `docs/TIMING.md`. The README has an empty table for the results. No run has been timed, so that table has no numbers. The protocol:
 
 1. Write the scenario down before timing. One project, one week, and a checklist: the counts match the source, every blocker is named, the spreadsheet row equals the approved plan, the chat text equals the approved plan.
 2. Export the working set first. That export is the source of truth, so the board moving mid-run does not change the score.
@@ -329,7 +330,7 @@ Not built yet. The protocol, so the number later means something:
 4. Assisted path: a fresh assistant session each run, against demo mode or a sandbox project. Same checklist. Five timed runs. The timer starts when the question is sent and stops when `confirm_action` returns `completed`.
 5. Report the median minutes of each path, and the checklist pass count out of five. Do not drop a failed run from the record. A failed checklist is a failed run, not a number to average away.
 
-The README step will include this protocol. It will not include a measured number until someone has run it.
+Do not fill the table with a guess. A failed checklist stays in the record.
 
 ## Build plan
 
@@ -346,7 +347,7 @@ Each step is a reviewable change. Later steps should not start early.
 9. **Jira (done).** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
 10. **Sheets (done).** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id and header before sending. Fixture test, no live sheet.
 11. **Slack (done).** Chat implementation that posts the stored text, escapes Slack control characters, and checks the channel before sending. Fixture test, no live workspace. Live mode builds Jira, Sheets, and Slack and starts.
-12. **README.** Setup, a 60-second demo script, and the timing protocol. The demo script is demo mode, then a live dry run only if credentials are present. No measured timing numbers in that change.
+12. **Store and docs (done).** SQLite approval store for live mode, the same state tests against both stores, plus restart tests. README, `docs/DEMO.md`, and `docs/TIMING.md`. The timing table has no measured numbers.
 
 ## Possible later
 
@@ -354,7 +355,6 @@ These are out of scope until the plan above is done. They are not started in the
 
 - Read back recent status-log rows, so a person can check the write without opening the sheet.
 - Fetch one work item by key.
-- A file-backed approval store, written before the first external write, so a crash mid-confirm can still dedupe. Do this before unattended or multi-person use.
 - Asana as another `Tracker`, Smartsheet as another `StatusLog`, Teams as another `Chat`.
 - An MCP prompt for tone of voice. The counts still come from the snapshot.
 - An MCP resource that mirrors `get_project_status` by calling the same service.
@@ -372,9 +372,9 @@ Settled:
 - A half-finished plan is closed. Retrying the missing half means a new preview. The old plan is not resumed.
 - Google auth is a service-account file path. The spreadsheet is shared with that account.
 - Live mode requires every Jira, Sheets, and Slack variable at startup. There is no partial live mode.
+- A status counts as blocked when its name is in `JIRA_BLOCKED_STATUSES` (default `Blocked`) or the issue is flagged. The Flagged field id is looked up by name once per site.
+- Live approval plans are stored in SQLite. Demo plans stay in memory. One process opens the database file.
 
 Still open:
 
-- Jira status names that mean "blocked" differ by site. The adapter will have one map. That map needs the real names when the Jira step starts.
-- The in-memory plan store is acceptable for the demo and unsafe across a crash during a live confirm. Decide whether step 12 may post to a real channel, or whether a durable store has to come first.
 - The repo is still a private draft. It needs a real name before it is published.

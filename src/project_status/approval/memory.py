@@ -18,25 +18,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
+from project_status.approval.store import (
+    ALREADY_APPLIED,
+    EXPIRED,
+    IN_PROGRESS,
+    NOT_IN_PROGRESS,
+    NOT_RELEASABLE,
+    UNKNOWN,
+    WRONG_OUTCOME,
+    WRONG_RESULT,
+)
 from project_status.domain.models import ActionPlan, ConfirmOutcome, ConfirmResult, require_aware
 from project_status.errors import PlanClosed, PlanExpired, PlanInProgress, PlanNotFound
-
-_UNKNOWN = "No preview matches this token. Run the preview again. Nothing was written."
-_EXPIRED = "This preview expired. Run the preview again. Nothing was written."
-_IN_PROGRESS = (
-    "This preview is already being applied. "
-    "Call confirm_action again with the same token. "
-    "Do not start a new preview."
-)
-_ALREADY_APPLIED = (
-    "This preview was already applied. Its result is unchanged, and nothing new was written."
-)
-_NOT_IN_PROGRESS = "This preview is not in progress. Nothing new was written."
-_WRONG_RESULT = "The result does not belong to this preview. Nothing was written."
-_WRONG_OUTCOME = "The result outcome does not match this operation. Nothing was written."
-_NOT_RELEASABLE = (
-    "Only an in-progress preview can be returned to pending. Nothing new was written."
-)
 
 
 class _Phase(StrEnum):
@@ -91,13 +84,13 @@ class InMemoryApprovalStore:
         with self._lock:
             stored = self._plans.get(token)
             if stored is None:
-                raise PlanNotFound(_UNKNOWN)
+                raise PlanNotFound(UNKNOWN)
             if stored.phase is _Phase.EXECUTING:
-                raise PlanInProgress(_IN_PROGRESS)
+                raise PlanInProgress(IN_PROGRESS)
             if stored.phase in _FINISHED:
-                raise PlanClosed(_ALREADY_APPLIED)
+                raise PlanClosed(ALREADY_APPLIED)
             if aware >= stored.plan.expires_at:
-                raise PlanExpired(_EXPIRED)
+                raise PlanExpired(EXPIRED)
             stored.phase = _Phase.EXECUTING
             return stored.plan
 
@@ -117,7 +110,7 @@ class InMemoryApprovalStore:
         with self._lock:
             stored = self._require(token)
             if stored.phase is not _Phase.EXECUTING:
-                raise PlanClosed(_NOT_RELEASABLE)
+                raise PlanClosed(NOT_RELEASABLE)
             stored.phase = _Phase.PENDING
 
     def _finish(
@@ -130,11 +123,11 @@ class InMemoryApprovalStore:
         with self._lock:
             stored = self._require(token)
             if stored.phase is not _Phase.EXECUTING:
-                raise PlanClosed(_NOT_IN_PROGRESS)
+                raise PlanClosed(NOT_IN_PROGRESS)
             if result.approval_token != token:
-                raise PlanClosed(_WRONG_RESULT)
+                raise PlanClosed(WRONG_RESULT)
             if result.outcome is not outcome:
-                raise PlanClosed(_WRONG_OUTCOME)
+                raise PlanClosed(WRONG_OUTCOME)
             stored.result = result
             stored.phase = phase
 
@@ -142,7 +135,7 @@ class InMemoryApprovalStore:
         """Return the record for `token`. Caller holds `self._lock`."""
         stored = self._plans.get(token)
         if stored is None:
-            raise PlanNotFound(_UNKNOWN)
+            raise PlanNotFound(UNKNOWN)
         return stored
 
     def _allocate_token(self) -> str:

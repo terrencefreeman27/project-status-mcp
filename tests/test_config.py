@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
+from project_status.approval.memory import InMemoryApprovalStore
+from project_status.approval.sqlite import SqliteApprovalStore
 from project_status.config import Mode, load_settings
 from project_status.errors import ConfigError
 from project_status.server import create_server
@@ -36,6 +38,14 @@ def test_sheets_tab_name_can_be_set_and_blank_uses_the_default():
     assert named.sheets_tab_name == "Weekly"
     assert blank.sheets_tab_name == "Status Log"
     assert "Weekly" in repr(named)
+
+
+def test_db_path_defaults_and_can_be_set():
+    assert load_settings({}).db_path == "./data/approvals.sqlite3"
+    assert load_settings({"STATUS_DB_PATH": "   "}).db_path == "./data/approvals.sqlite3"
+    chosen = load_settings({"STATUS_DB_PATH": "/tmp/plans.sqlite3"})
+    assert chosen.db_path == "/tmp/plans.sqlite3"
+    assert "/tmp/plans.sqlite3" in repr(chosen)
 
 
 def test_live_mode_names_missing_variables_and_hides_secrets():
@@ -163,6 +173,7 @@ def test_complete_live_settings_start_without_a_network_call(
             "SHEETS_SPREADSHEET_ID": "sheet-123",
             "SLACK_BOT_TOKEN": f"xoxb-{SECRET}",
             "SLACK_CHANNEL_ID": "C0123456789",
+            "STATUS_DB_PATH": str(tmp_path / "approvals.sqlite3"),
         }
     )
 
@@ -196,6 +207,8 @@ def test_complete_live_settings_start_without_a_network_call(
     app = build_app(settings)
 
     assert order == ["jira", "sheets", "slack"]
+    assert isinstance(app.approvals, SqliteApprovalStore)
+    assert isinstance(build_app(load_settings({})).approvals, InMemoryApprovalStore)
     assert app.chat.destination_id() == "C0123456789"
     assert app.status_log.destination_id() == "sheet-123"
     assert SECRET not in repr(settings)
@@ -314,6 +327,7 @@ def test_env_example_lists_every_variable_once():
         "STATUS_MODE",
         "STATUS_TIMEZONE",
         "STATUS_APPROVAL_TTL_SECONDS",
+        "STATUS_DB_PATH",
         "JIRA_BASE_URL",
         "JIRA_EMAIL",
         "JIRA_API_TOKEN",
@@ -332,5 +346,7 @@ def test_env_example_lists_every_variable_once():
         if line.startswith("#") or not line:
             continue
         assert lines[index - 1].startswith("#")
-    assert ".env" in Path(".gitignore").read_text(encoding="utf-8").splitlines()
+    ignored = Path(".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".env" in ignored
+    assert "data/" in ignored
     assert SECRET not in text

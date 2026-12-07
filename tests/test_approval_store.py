@@ -1,16 +1,23 @@
-"""State table for the in-memory approval store.
+"""State table for both approval stores.
 
 These tests call the store directly. The store does not log or post.
 confirm_action, which decides when to release or close a plan, is covered
 in tests/test_preview_tools.py.
+
+The same cases run against the in-memory store and the SQLite store.
+Restart cases open a second SQLite store on the same file.
 """
 
+import threading
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from zoneinfo import ZoneInfo
 
 from project_status.approval.memory import InMemoryApprovalStore
+from project_status.approval.sqlite import SqliteApprovalStore
+from project_status.approval.store import ApprovalStore
 from project_status.domain.models import (
     ActionPlan,
     ActionResult,
@@ -76,7 +83,7 @@ def partial(token: str) -> ConfirmResult:
     )
 
 
-def run_success(store: InMemoryApprovalStore, token: str, writes: list[str]) -> ConfirmResult:
+def run_success(store: ApprovalStore, token: str, writes: list[str]) -> ConfirmResult:
     """Recall, claim, record one write, complete. A repeat call only recalls."""
     prior = store.recall(token)
     if prior is not None:
@@ -88,7 +95,7 @@ def run_success(store: InMemoryApprovalStore, token: str, writes: list[str]) -> 
     return result
 
 
-def run_partial(store: InMemoryApprovalStore, token: str, writes: list[str]) -> ConfirmResult:
+def run_partial(store: ApprovalStore, token: str, writes: list[str]) -> ConfirmResult:
     """Recall, claim, record the log write, then close the plan as partial."""
     prior = store.recall(token)
     if prior is not None:
@@ -100,146 +107,217 @@ def run_partial(store: InMemoryApprovalStore, token: str, writes: list[str]) -> 
     return result
 
 
-def test_an_expired_preview_is_not_handed_out_and_stays_pending():
-    store = InMemoryApprovalStore()
-    plan = sample_plan()
-    token = store.put(plan)
-
-    with pytest.raises(PlanExpired, match="Nothing was written") as caught:
-        store.claim(token, DEADLINE)
-    assert str(caught.value).startswith("plan_expired:")
-    assert token not in str(caught.value)
-    assert store.recall(token) is None
-
-    with pytest.raises(PlanExpired):
-        store.claim(token, DEADLINE + timedelta(minutes=1))
-
-    claimed = store.claim(token, BEFORE)
-    assert claimed is plan
+@pytest.fixture
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> ApprovalStore:
+    if request.param == "memory":
+        return InMemoryApprovalStore()
+    return SqliteApprovalStore(tmp_path / "approvals.sqlite3")
 
 
-def test_a_second_confirm_returns_the_stored_result_and_does_not_write_again():
-    store = InMemoryApprovalStore()
-    token = store.put(sample_plan())
-    writes: list[str] = []
+@pytest.mark.parametrize("store", ["memory", "sqlite"], indirect=True)
+class TestApprovalBehaviour:
+    def test_an_expired_preview_is_not_handed_out_and_stays_pending(self, store: ApprovalStore):
+        plan = sample_plan()
+        token = store.put(plan)
 
-    first = run_success(store, token, writes)
-    second = run_success(store, token, writes)
+        with pytest.raises(PlanExpired, match="Nothing was written") as caught:
+            store.claim(token, DEADLINE)
+        assert str(caught.value).startswith("plan_expired:")
+        assert token not in str(caught.value)
+        assert store.recall(token) is None
 
-    assert second is first
-    assert first.outcome is ConfirmOutcome.COMPLETED
-    assert writes == ["append_status_row"]
-    with pytest.raises(PlanClosed, match="nothing new was written"):
-        store.claim(token, BEFORE)
-    assert token not in repr(store)
+        with pytest.raises(PlanExpired):
+            store.claim(token, DEADLINE + timedelta(minutes=1))
 
+        assert store.claim(token, BEFORE) == plan
 
-def test_a_partial_failure_closes_the_plan_so_a_retry_does_not_run_it_again():
-    store = InMemoryApprovalStore()
-    token = store.put(sample_plan())
-    writes: list[str] = []
+    def test_a_second_confirm_returns_the_stored_result_and_does_not_write_again(
+        self, store: ApprovalStore
+    ):
+        token = store.put(sample_plan())
+        writes: list[str] = []
 
-    first = run_partial(store, token, writes)
-    second = run_partial(store, token, writes)
+        first = run_success(store, token, writes)
+        second = run_success(store, token, writes)
 
-    assert second is first
-    assert first.outcome is ConfirmOutcome.PARTIAL
-    assert writes == ["append_status_row"]
-    assert first.results[1].ok is False
-    with pytest.raises(PlanClosed, match="nothing new was written"):
-        store.claim(token, BEFORE)
-    with pytest.raises(PlanClosed, match="in-progress"):
-        store.release(token)
-    assert store.recall(token) is first
+        assert second == first
+        assert first.outcome is ConfirmOutcome.COMPLETED
+        assert writes == ["append_status_row"]
+        with pytest.raises(PlanClosed, match="nothing new was written"):
+            store.claim(token, BEFORE)
+        assert token not in repr(store)
 
+    def test_a_partial_failure_closes_the_plan_so_a_retry_does_not_run_it_again(
+        self, store: ApprovalStore
+    ):
+        token = store.put(sample_plan())
+        writes: list[str] = []
 
-def test_a_second_claim_while_in_progress_does_not_hand_the_plan_out_again():
-    store = InMemoryApprovalStore()
-    plan = sample_plan()
-    token = store.put(plan)
+        first = run_partial(store, token, writes)
+        second = run_partial(store, token, writes)
 
-    first = store.claim(token, BEFORE)
-    with pytest.raises(PlanInProgress, match="same token") as caught:
-        store.claim(token, BEFORE)
+        assert second == first
+        assert first.outcome is ConfirmOutcome.PARTIAL
+        assert writes == ["append_status_row"]
+        assert first.results[1].ok is False
+        with pytest.raises(PlanClosed, match="nothing new was written"):
+            store.claim(token, BEFORE)
+        with pytest.raises(PlanClosed, match="in-progress"):
+            store.release(token)
+        assert store.recall(token) == first
 
-    assert first is plan
-    assert store.recall(token) is None
-    assert token not in str(caught.value)
-    store.complete(token, completed(token))
-    assert store.recall(token) == completed(token)
+    def test_a_second_claim_while_in_progress_does_not_hand_the_plan_out_again(
+        self, store: ApprovalStore
+    ):
+        plan = sample_plan()
+        token = store.put(plan)
 
+        first = store.claim(token, BEFORE)
+        with pytest.raises(PlanInProgress, match="same token") as caught:
+            store.claim(token, BEFORE)
 
-def test_release_returns_an_unwritten_plan_to_pending():
-    store = InMemoryApprovalStore()
-    plan = sample_plan()
-    token = store.put(plan)
-
-    assert store.claim(token, BEFORE) is plan
-    store.release(token)
-    assert store.recall(token) is None
-
-    assert store.claim(token, BEFORE) is plan
-
-
-def test_release_and_complete_refuse_a_plan_that_is_not_in_progress():
-    store = InMemoryApprovalStore()
-    token = store.put(sample_plan())
-
-    with pytest.raises(PlanClosed, match="in-progress"):
-        store.release(token)
-    with pytest.raises(PlanClosed, match="not in progress"):
+        assert first == plan
+        assert store.recall(token) is None
+        assert token not in str(caught.value)
         store.complete(token, completed(token))
+        assert store.recall(token) == completed(token)
 
-    assert store.claim(token, BEFORE) is not None
+    def test_two_claims_at_once_only_one_gets_the_plan(self, store: ApprovalStore):
+        token = store.put(sample_plan())
+        barrier = threading.Barrier(2)
+        outcomes: list[str] = []
 
+        def attempt() -> None:
+            barrier.wait()
+            try:
+                store.claim(token, BEFORE)
+            except PlanInProgress:
+                outcomes.append("busy")
+            else:
+                outcomes.append("ok")
 
-def test_unknown_token_has_no_result_and_names_no_token():
-    store = InMemoryApprovalStore()
-    token = "missing-token"
+        threads = [threading.Thread(target=attempt) for _index in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
 
-    assert store.recall(token) is None
-    with pytest.raises(PlanNotFound, match="Nothing was written") as caught:
-        store.claim(token, BEFORE)
-    assert token not in str(caught.value)
-    with pytest.raises(PlanNotFound):
-        store.complete(token, completed(token))
-    with pytest.raises(PlanNotFound):
+        assert sorted(outcomes) == ["busy", "ok"]
+
+    def test_release_returns_an_unwritten_plan_to_pending(self, store: ApprovalStore):
+        plan = sample_plan()
+        token = store.put(plan)
+
+        assert store.claim(token, BEFORE) == plan
         store.release(token)
+        assert store.recall(token) is None
+        assert store.claim(token, BEFORE) == plan
 
+    def test_release_and_complete_refuse_a_plan_that_is_not_in_progress(self, store: ApprovalStore):
+        token = store.put(sample_plan())
 
-def test_a_result_for_a_different_preview_is_refused_and_the_plan_stays_in_progress():
-    store = InMemoryApprovalStore()
-    token = store.put(sample_plan())
-    other = store.put(sample_plan())
-    store.claim(token, BEFORE)
+        with pytest.raises(PlanClosed, match="in-progress"):
+            store.release(token)
+        with pytest.raises(PlanClosed, match="not in progress"):
+            store.complete(token, completed(token))
 
-    with pytest.raises(PlanClosed, match="does not belong") as caught:
-        store.complete(token, completed(other))
+        assert store.claim(token, BEFORE).project_key == "PORTAL"
 
-    assert token not in str(caught.value)
-    assert other not in str(caught.value)
-    assert store.recall(token) is None
-    with pytest.raises(PlanClosed, match="outcome"):
-        store.complete(token, partial(token))
-    with pytest.raises(PlanInProgress):
+    def test_unknown_token_has_no_result_and_names_no_token(self, store: ApprovalStore):
+        token = "missing-token"
+
+        assert store.recall(token) is None
+        with pytest.raises(PlanNotFound, match="Nothing was written") as caught:
+            store.claim(token, BEFORE)
+        assert token not in str(caught.value)
+        with pytest.raises(PlanNotFound):
+            store.complete(token, completed(token))
+        with pytest.raises(PlanNotFound):
+            store.release(token)
+
+    def test_a_result_for_a_different_preview_is_refused_and_the_plan_stays_in_progress(
+        self, store: ApprovalStore
+    ):
+        token = store.put(sample_plan())
+        other = store.put(sample_plan())
         store.claim(token, BEFORE)
 
+        with pytest.raises(PlanClosed, match="does not belong") as caught:
+            store.complete(token, completed(other))
 
-def test_claim_rejects_a_naive_clock_and_leaves_the_plan_pending():
-    store = InMemoryApprovalStore()
-    plan = sample_plan()
-    token = store.put(plan)
+        assert token not in str(caught.value)
+        assert other not in str(caught.value)
+        assert store.recall(token) is None
+        with pytest.raises(PlanClosed, match="outcome"):
+            store.complete(token, partial(token))
+        with pytest.raises(PlanInProgress):
+            store.claim(token, BEFORE)
 
-    with pytest.raises(ValueError, match="timezone"):
-        store.claim(token, datetime(2026, 12, 2, 15))
+    def test_claim_rejects_a_naive_clock_and_leaves_the_plan_pending(self, store: ApprovalStore):
+        plan = sample_plan()
+        token = store.put(plan)
 
-    assert store.claim(token, BEFORE) is plan
+        with pytest.raises(ValueError, match="timezone"):
+            store.claim(token, datetime(2026, 12, 2, 15))
+
+        assert store.claim(token, BEFORE) == plan
+
+    def test_a_finished_preview_is_still_returned_after_it_expires(self, store: ApprovalStore):
+        token = store.put(sample_plan())
+        store.claim(token, BEFORE)
+        saved = completed(token)
+        store.complete(token, saved)
+
+        assert store.recall(token) == saved
+        with pytest.raises(PlanClosed, match="nothing new was written"):
+            store.claim(token, DEADLINE + timedelta(days=1))
+        assert store.recall(token) == saved
+
+    def test_two_previews_get_different_tokens(self, store: ApprovalStore):
+        first = store.put(sample_plan())
+        second = store.put(sample_plan())
+
+        assert first != second
+        assert len(first) >= 32
 
 
-def test_two_previews_get_different_tokens():
-    store = InMemoryApprovalStore()
-    first = store.put(sample_plan())
-    second = store.put(sample_plan())
+def test_a_restart_keeps_a_pending_plan_and_closes_an_executing_one(tmp_path: Path):
+    path = tmp_path / "approvals.sqlite3"
+    first = SqliteApprovalStore(path)
+    pending = sample_plan()
+    pending_token = first.put(pending)
+    executing_token = first.put(sample_plan())
+    first.claim(executing_token, BEFORE)
+    first.close()
 
-    assert first != second
-    assert len(first) >= 32
+    second = SqliteApprovalStore(path)
+    assert second.claim(pending_token, BEFORE) == pending
+    recovered = second.recall(executing_token)
+    assert recovered is not None
+    assert recovered.outcome is ConfirmOutcome.PARTIAL
+    detail = recovered.results[0].detail
+    assert "may have landed" in detail
+    assert "demo-sheet" in detail
+    assert "will not be run again" in detail
+    assert executing_token not in detail
+    with pytest.raises(PlanClosed, match="nothing new was written"):
+        second.claim(executing_token, BEFORE)
+
+    third = SqliteApprovalStore(path)
+    assert third.recall(executing_token) == recovered
+
+
+def test_a_restart_replays_a_finished_plan_after_it_expires(tmp_path: Path):
+    path = tmp_path / "approvals.sqlite3"
+    first = SqliteApprovalStore(path)
+    token = first.put(sample_plan())
+    first.claim(token, BEFORE)
+    saved = completed(token)
+    first.complete(token, saved)
+    first.close()
+
+    second = SqliteApprovalStore(path)
+    assert second.recall(token) == saved
+    with pytest.raises(PlanClosed, match="nothing new was written"):
+        second.claim(token, DEADLINE + timedelta(days=1))
+    assert second.recall(token) == saved

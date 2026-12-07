@@ -1,7 +1,10 @@
 """Lifecycle of an approved plan.
 
-`InMemoryApprovalStore` in `memory.py` is the process-local implementation.
-This protocol is the whole surface: callers do not touch the token map.
+`InMemoryApprovalStore` keeps plans in the process. `SqliteApprovalStore`
+keeps them in a file. This protocol is the whole surface: callers do not
+touch the rows.
+
+The sentences below are the ones both stores raise. Tests lock them.
 
 `put` creates the token. Callers do not invent one. The deadline is
 `plan.expires_at`, already chosen by the preview. The store enforces it
@@ -56,3 +59,21 @@ class ApprovalStore(Protocol):
         destination mismatch before any request was sent.
         """
         ...
+
+
+UNKNOWN = "No preview matches this token. Run the preview again. Nothing was written."
+EXPIRED = "This preview expired. Run the preview again. Nothing was written."
+IN_PROGRESS = (
+    "This preview is already being applied. "
+    "Call confirm_action again with the same token. "
+    "Do not start a new preview."
+)
+ALREADY_APPLIED = (
+    "This preview was already applied. Its result is unchanged, and nothing new was written."
+)
+NOT_IN_PROGRESS = "This preview is not in progress. Nothing new was written."
+WRONG_RESULT = "The result does not belong to this preview. Nothing was written."
+WRONG_OUTCOME = "The result outcome does not match this operation. Nothing was written."
+NOT_RELEASABLE = (
+    "Only an in-progress preview can be returned to pending. Nothing new was written."
+)

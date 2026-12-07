@@ -11,6 +11,7 @@ from project_status.adapters.jira.tracker import JiraTracker
 from project_status.adapters.sheets.status_log import SheetsStatusLog
 from project_status.adapters.slack.chat import SlackChat
 from project_status.approval.memory import InMemoryApprovalStore
+from project_status.approval.sqlite import SqliteApprovalStore
 from project_status.approval.store import ApprovalStore
 from project_status.config import Mode, Settings, load_settings, require_live_settings
 from project_status.ports.chat import Chat
@@ -49,7 +50,7 @@ def build_app(settings: Settings | None = None) -> App:
             tracker=JiraTracker(resolved),
             status_log=SheetsStatusLog(resolved),
             chat=SlackChat(resolved),
-            approvals=InMemoryApprovalStore(),
+            approvals=SqliteApprovalStore(resolved.db_path),
             now=_utc_now,
         )
     return App(
