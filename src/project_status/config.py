@@ -1,13 +1,17 @@
 """Load settings. This module is the only reader of the environment.
 
 `repr` of a `Settings` object says whether a secret is set. It does not
-print the secret.
+print the secret. Live-mode errors name variables and the problem. They
+do not include the value.
 """
 
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
@@ -18,18 +22,6 @@ from project_status.errors import ConfigError
 class Mode(StrEnum):
     DEMO = "demo"
     LIVE = "live"
-
-
-_LIVE_VARIABLES: tuple[str, ...] = (
-    "JIRA_BASE_URL",
-    "JIRA_EMAIL",
-    "JIRA_API_TOKEN",
-    "JIRA_PROJECT_KEYS",
-    "GOOGLE_SERVICE_ACCOUNT_FILE",
-    "SHEETS_SPREADSHEET_ID",
-    "SLACK_BOT_TOKEN",
-    "SLACK_CHANNEL_ID",
-)
 
 
 @dataclass(frozen=True)
@@ -53,7 +45,7 @@ class Settings:
             f"timezone={self.timezone.key!r}, "
             f"approval_ttl_seconds={self.approval_ttl_seconds}, "
             f"project_keys={self.project_keys!r}, "
-            f"jira_base_url={self.jira_base_url!r}, "
+            f"jira_base_url={_presence(self.jira_base_url)}, "
             f"jira_email={_presence(self.jira_email)}, "
             f"jira_api_token={_presence(self.jira_api_token)}, "
             f"google_service_account_file={_presence(self.google_service_account_file)}, "
@@ -71,7 +63,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     the working directory, then lets real environment variables win.
     """
     if environ is None:
-        load_dotenv(override=False)
+        env_file = Path.cwd() / ".env"
+        if env_file.is_file():
+            load_dotenv(env_file, override=False)
         source: Mapping[str, str] = os.environ
     else:
         source = environ
@@ -91,31 +85,89 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         slack_channel_id=_clean(source, "SLACK_CHANNEL_ID"),
     )
     if settings.mode is Mode.LIVE:
-        _require_live(settings)
+        require_live_settings(settings)
     return settings
 
 
-def _require_live(settings: Settings) -> None:
-    missing = [name for name in _LIVE_VARIABLES if _live_value(settings, name) is None]
-    if not missing:
+def require_live_settings(settings: Settings) -> None:
+    """Collect every live-mode problem, then raise one error if there are any.
+
+    Demo mode does not call this. A bad token in demo mode is ignored.
+    """
+    problems = _live_problems(settings)
+    if not problems:
         return
-    names = ", ".join(missing)
-    raise ConfigError(f"Live mode is missing {names}.")
+    raise ConfigError("Live mode cannot start. " + " ".join(problems))
 
 
-def _live_value(settings: Settings, name: str) -> str | tuple[str, ...] | None:
-    if name == "JIRA_PROJECT_KEYS":
-        return settings.project_keys or None
-    field = {
-        "JIRA_BASE_URL": settings.jira_base_url,
-        "JIRA_EMAIL": settings.jira_email,
-        "JIRA_API_TOKEN": settings.jira_api_token,
-        "GOOGLE_SERVICE_ACCOUNT_FILE": settings.google_service_account_file,
-        "SHEETS_SPREADSHEET_ID": settings.sheets_spreadsheet_id,
-        "SLACK_BOT_TOKEN": settings.slack_bot_token,
-        "SLACK_CHANNEL_ID": settings.slack_channel_id,
-    }[name]
-    return field
+def _live_problems(settings: Settings) -> list[str]:
+    problems: list[str] = []
+    _check_https_url(problems, "JIRA_BASE_URL", settings.jira_base_url)
+    _check_email(problems, "JIRA_EMAIL", settings.jira_email)
+    _check_present(problems, "JIRA_API_TOKEN", settings.jira_api_token)
+    _check_project_keys(problems, settings.project_keys)
+    _check_service_account(problems, settings.google_service_account_file)
+    _check_present(problems, "SHEETS_SPREADSHEET_ID", settings.sheets_spreadsheet_id)
+    _check_slack_token(problems, settings.slack_bot_token)
+    _check_present(problems, "SLACK_CHANNEL_ID", settings.slack_channel_id)
+    return problems
+
+
+def _check_present(problems: list[str], name: str, value: str | None) -> None:
+    if not value:
+        problems.append(f"{name} is missing.")
+
+
+def _check_https_url(problems: list[str], name: str, value: str | None) -> None:
+    if not value:
+        problems.append(f"{name} is missing.")
+        return
+    parsed = urlparse(value)
+    if parsed.scheme == "https" and parsed.netloc:
+        return
+    problems.append(f"{name} must be an https URL.")
+
+
+def _check_email(problems: list[str], name: str, value: str | None) -> None:
+    if not value:
+        problems.append(f"{name} is missing.")
+        return
+    at = value.find("@")
+    if at <= 0 or at == len(value) - 1 or "." not in value[at + 1 :]:
+        problems.append(f"{name} must look like an email address.")
+
+
+def _check_project_keys(problems: list[str], keys: tuple[str, ...]) -> None:
+    if not keys:
+        problems.append("JIRA_PROJECT_KEYS is missing.")
+        return
+    if len(keys) != len(set(keys)):
+        problems.append("JIRA_PROJECT_KEYS lists a project more than once.")
+
+
+def _check_slack_token(problems: list[str], value: str | None) -> None:
+    if not value:
+        problems.append("SLACK_BOT_TOKEN is missing.")
+        return
+    if not value.startswith("xoxb-") or value == "xoxb-":
+        problems.append("SLACK_BOT_TOKEN must start with xoxb-.")
+
+
+def _check_service_account(problems: list[str], path: str | None) -> None:
+    if not path:
+        problems.append("GOOGLE_SERVICE_ACCOUNT_FILE is missing.")
+        return
+    file = Path(path)
+    if not file.is_file():
+        problems.append("GOOGLE_SERVICE_ACCOUNT_FILE does not exist.")
+        return
+    try:
+        parsed = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        problems.append("GOOGLE_SERVICE_ACCOUNT_FILE is not readable JSON.")
+        return
+    if not isinstance(parsed, dict):
+        problems.append("GOOGLE_SERVICE_ACCOUNT_FILE must contain a JSON object.")
 
 
 def _mode(source: Mapping[str, str]) -> Mode:
@@ -131,7 +183,7 @@ def _timezone(source: Mapping[str, str]) -> ZoneInfo:
     try:
         return ZoneInfo(name)
     except ZoneInfoNotFoundError:
-        raise ConfigError(f"STATUS_TIMEZONE is not a recognized timezone: {name}.") from None
+        raise ConfigError("STATUS_TIMEZONE is not a recognized timezone.") from None
 
 
 def _ttl(source: Mapping[str, str]) -> int:
@@ -151,10 +203,7 @@ def _project_keys(source: Mapping[str, str]) -> tuple[str, ...]:
     raw = _clean(source, "JIRA_PROJECT_KEYS")
     if raw is None:
         return ()
-    keys = tuple(part.strip() for part in raw.split(",") if part.strip())
-    if len(keys) != len(set(keys)):
-        raise ConfigError("JIRA_PROJECT_KEYS lists a project more than once.")
-    return keys
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
 def _clean(source: Mapping[str, str], name: str) -> str | None:

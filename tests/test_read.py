@@ -175,7 +175,11 @@ def test_build_app_wires_demo_and_refuses_live_mode():
         slack_bot_token=SECRET,
         slack_channel_id="C123",
     )
-    with pytest.raises(ConfigError, match="demo") as caught:
+    with pytest.raises(ConfigError) as caught:
         build_app(live)
-    assert SECRET not in str(caught.value)
-    assert "owner@example.com" not in str(caught.value)
+    message = str(caught.value)
+    assert "SLACK_BOT_TOKEN" in message
+    assert "GOOGLE_SERVICE_ACCOUNT_FILE" in message
+    assert "not wired" not in message
+    assert SECRET not in message
+    assert "owner@example.com" not in message
