@@ -8,7 +8,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 
 NOTE_MAX_LENGTH = 500
@@ -97,18 +97,32 @@ class Period(FrozenModel):
 class Counts(FrozenModel):
     """How many items sit in each state.
 
-    `open_count` is calculated so a second stored copy cannot drift.
+    `open_count` is todo + in progress + blocked. Omit it and it is filled in.
+    Pass a different number and construction fails, so the published total
+    cannot drift from the three numbers. It is a real field so the tool
+    schema lists it.
     """
 
     todo: int = Field(ge=0)
     in_progress: int = Field(ge=0)
     blocked: int = Field(ge=0)
     done_in_period: int = Field(ge=0)
+    open_count: int = Field(ge=0)
 
-    @computed_field
-    @property
-    def open_count(self) -> int:
-        return self.todo + self.in_progress + self.blocked
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_open_count(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        if not {"todo", "in_progress", "blocked"} <= data.keys():
+            return data
+        expected = data["todo"] + data["in_progress"] + data["blocked"]
+        provided = data.get("open_count")
+        if provided is None:
+            return {**data, "open_count": expected}
+        if provided != expected:
+            raise ValueError("open_count must equal todo + in_progress + blocked")
+        return data
 
 
 class StatusSnapshot(FrozenModel):

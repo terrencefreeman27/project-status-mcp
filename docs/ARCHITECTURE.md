@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code so far is the scaffold, the in-memory approval store, the status-text function, the demo tracker, sheet, and chat, and the read functions. There are no Jira, Sheets, or Slack clients, and the MCP server still has no tools. The build plan at the bottom is the rest of the work.
+This document is the design for the whole server. The code so far can answer "where are we?" through two read-only MCP tools, using demo data. There are no Jira, Sheets, or Slack clients, and nothing can log or post yet. The build plan at the bottom is the rest of the work.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -100,7 +100,11 @@ Hints (`ToolAnnotations`) tell a well-behaved client how to treat a tool. They a
 
 `open_world_hint` is true because live mode talks to outside systems. Demo mode does not, and the hint cannot change per mode. `confirm_action` is idempotent because a second call with the same token does not write again. `destructive_hint` stays false: the writes append a row and post a message; they do not delete.
 
-Server instructions, to be set when the tools are registered:
+Server instructions while only the read tools exist:
+
+> Answers where a project stands. `list_projects` and `get_project_status` only read. Counts come from the tracker. Do not invent counts. Logging and posting an update are not available on this server yet.
+
+When preview and confirm are registered, replace that text with:
 
 > Answers where a project stands, and prepares the weekly status update. `list_projects` and `get_project_status` only read. To log or post an update, call `preview_status_update`, show the returned plan to the person, and call `confirm_action` only after they approve that token. Never invent counts. Never post or log without `confirm_action`. If confirm says the preview is already being applied, call `confirm_action` again with the same token. Do not start a second preview.
 
@@ -157,7 +161,7 @@ Vendor field names stop at the adapter. The rest of the program uses these types
 
 `Period`: inclusive `start` and `end` dates. `contains(day)` is the only range check. The week is Monday through Sunday, from `iso_week_containing` in `domain/snapshot.py`. There is no second definition of a week.
 
-`Counts`: `todo`, `in_progress`, `blocked`, `done_in_period`. `open_count` is computed as the sum of the three open states so a stored copy cannot drift.
+`Counts`: `todo`, `in_progress`, `blocked`, `done_in_period`, and `open_count`. `open_count` is the sum of the three open states. It is filled in when omitted, and a different number is rejected, so the published total cannot drift. It is a stored field so the tool schema lists it.
 
 `StatusSnapshot`: `project`, `period`, `as_of`, `counts`, `blockers`, `completed`, `due_or_overdue`. This is the answer to "where are we?". It is larger than the chat message on purpose. The message is the announcement. The snapshot is what the assistant uses for follow-up questions, so there is no separate search tool in this version.
 
@@ -335,7 +339,7 @@ Each step is a reviewable change. Later steps should not start early.
 3. **Rendering (done).** `render_status_update` turns a snapshot into the row and the chat text. Tests check that every number in the chat text matches the snapshot, the note cannot overwrite the counts line, newlines in the note become spaces, and the cell tuple matches `STATUS_LOG_HEADERS`.
 4. **Demo adapters (done).** Sample projects, dates from an injected clock, in-memory log and chat. Tests talk to the ports only.
 5. **Read path (done).** `build_app` for demo mode, and `list_projects` / `get_project_status` in `services/read.py`. Still no tool registration. Tests call the service.
-6. **Read tools.** Register the two read tools on `MCPServer`. Tests go through `call_tool`, including an unknown project. Annotations are the read-only ones in the table above.
+6. **Read tools (done).** Register `list_projects` and `get_project_status` on `MCPServer`. Tests go through an in-process MCP client, including an unknown project. Annotations are the read-only ones in the table above.
 7. **Preview and confirm.** Implement `services/update.py` and register `preview_status_update` and `confirm_action`. Tests: confirm sends the stored text after the demo data has changed; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `confirm_action` must call `release` only when no write was attempted. After `append` or `post` has been called, finish with `complete` or `close_partial`.
 8. **Startup and `.env`.** The process entry loads settings, refuses live mode before any network call, and a test with a sentinel secret in a temp `.env` asserts that the sentinel never appears in the error or in `repr`.
 9. **Jira.** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.

@@ -1,4 +1,4 @@
-"""The package depends on the official MCP SDK. Tools come in a later step."""
+"""The package depends on the official MCP SDK."""
 
 import inspect
 
