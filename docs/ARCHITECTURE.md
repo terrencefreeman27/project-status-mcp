@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code in this branch is the scaffold: domain types, counting rules, ports, the approval-store interface, settings, and an MCP server object with no tools yet. There are no Jira, Sheets, or Slack clients. The build plan at the bottom is the rest of the work.
+This document is the design for the whole server. The code so far is the scaffold plus the in-memory approval store. There are no Jira, Sheets, or Slack clients, and the MCP server still has no tools. The build plan at the bottom is the rest of the work.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -224,7 +224,7 @@ The Jira adapter will own the status map and the working-set query (open issues,
 
 ## Preview and approve
 
-`ApprovalStore` is the only object that keeps plans. The interface is `src/project_status/approval/store.py`. The in-memory implementation is a later step. Plans are not written to disk in that version, so a restart drops them and they cannot show up in a backup.
+`ApprovalStore` is the only object that keeps plans. The interface is `src/project_status/approval/store.py`. `InMemoryApprovalStore` is the process-local implementation. Plans are not written to disk, so a restart drops them and they cannot show up in a backup.
 
 `put` stores a plan and returns a new token from `secrets.token_urlsafe(32)`. Callers do not invent tokens. The deadline is `plan.expires_at`, chosen at preview from the clock plus `STATUS_APPROVAL_TTL_SECONDS` (default 1800). Changing the environment later does not extend a token already issued.
 
@@ -334,7 +334,7 @@ The README step will include this protocol. It will not include a measured numbe
 Each step is a reviewable change. Later steps should not start early.
 
 1. **Architecture and scaffold (this branch).** Domain types, counting rules and tests, ports, the approval-store interface, error types, settings loading, and an MCP server object with no tools. No vendor clients.
-2. **Approval store.** In-memory `ApprovalStore` and tests for the state table: expiry writes nothing, a second confirm returns the stored result, in-progress does not start a second write, `release` only happens when no write was attempted, `close_partial` does not run the plan again.
+2. **Approval store (done).** In-memory `ApprovalStore` and tests for the state table: expiry writes nothing, a second confirm returns the stored result, in-progress does not start a second write, `release` only happens when no write was attempted, `close_partial` does not run the plan again.
 3. **Rendering.** Implement `render_status_update` and test that every number in the chat text matches the snapshot, the note cannot overwrite the counts line, newlines in the note become spaces, and the cell tuple matches `STATUS_LOG_HEADERS`.
 4. **Demo adapters.** Sample projects above, dates from an injected clock, in-memory log and chat. Tests talk to the ports only.
 5. **Read path.** `build_app` for demo mode, and `list_projects` / `get_project_status` in `services/read.py`. Still no tool registration. Tests call the service.
@@ -362,14 +362,17 @@ These are out of scope until the plan above is done. They are not started in the
 - HTTP transport. Not until the client is authenticated. An approval token on an open port is a bearer capability. Stdio avoids that.
 - Unattended or scheduled posts. They would skip the approval this server is built around.
 
-## Decisions still open
+## Decisions
 
-Defaults are in place so the scaffold can be reviewed. These are the ones worth changing before the live adapters exist.
+Settled:
 
-1. The week is Monday through Sunday in one server timezone, default `UTC`. A team that reports Friday-to-Thursday, or in a local zone, should say so before the demo data and the sheet columns settle.
-2. Live mode requires every credential and the project allowlist at startup, including Slack when a preview only writes the sheet. The alternative is to require a credential only when that destination is in the plan, and to fail that preview before anything is written.
-3. A finished token, including a partial one, is closed. The way to retry the missing half is a new preview. The alternative is to resume the unsent actions of the same plan.
-4. Google auth is a service-account file path, and the spreadsheet is shared with that account. OAuth as a user is more moving parts for a first demo.
-5. Jira status names that mean "blocked" differ by site. The adapter will have one map. That map needs the real names when the Jira step starts.
-6. The in-memory plan store is acceptable for the demo and unsafe across a crash during a live confirm. Decide whether step 12 may post to a real channel, or whether a durable store has to come first.
-7. The repo is still a private draft. It needs a real name before it is published.
+- The week is Monday through Sunday. `STATUS_TIMEZONE` chooses the zone and defaults to `UTC`.
+- A half-finished plan is closed. Retrying the missing half means a new preview. The old plan is not resumed.
+- Google auth is a service-account file path. The spreadsheet is shared with that account.
+
+Still open:
+
+- Live mode requires every credential and the project allowlist at startup, including Slack when a preview only writes the sheet. The alternative is to require a credential only when that destination is in the plan, and to fail that preview before anything is written.
+- Jira status names that mean "blocked" differ by site. The adapter will have one map. That map needs the real names when the Jira step starts.
+- The in-memory plan store is acceptable for the demo and unsafe across a crash during a live confirm. Decide whether step 12 may post to a real channel, or whether a durable store has to come first.
+- The repo is still a private draft. It needs a real name before it is published.

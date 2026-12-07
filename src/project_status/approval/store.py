@@ -1,8 +1,7 @@
 """Lifecycle of an approved plan.
 
-The in-memory implementation is a later step. The state table it has to
-meet is in docs/ARCHITECTURE.md. This protocol is the whole surface:
-callers do not touch the token map themselves.
+`InMemoryApprovalStore` in `memory.py` is the process-local implementation.
+This protocol is the whole surface: callers do not touch the token map.
 
 `put` creates the token. Callers do not invent one. The deadline is
 `plan.expires_at`, already chosen by the preview. The store enforces it
