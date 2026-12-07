@@ -65,14 +65,14 @@ def schema_of(tool) -> dict:
     return dumped.get("inputSchema") or dumped.get("input_schema")
 
 
-def test_only_the_two_read_tools_are_registered():
+def test_the_read_tools_stay_read_only():
     mcp_server = server()
     tools = {tool.name: tool for tool in run(listed_tools(mcp_server))}
 
-    assert set(tools) == {"list_projects", "get_project_status"}
+    assert {"list_projects", "get_project_status"} <= set(tools)
     assert mcp_server.instructions == INSTRUCTIONS
-    for tool in tools.values():
-        hints = tool.annotations
+    for name in ("list_projects", "get_project_status"):
+        hints = tools[name].annotations
         assert hints.read_only_hint is True
         assert hints.open_world_hint is True
 

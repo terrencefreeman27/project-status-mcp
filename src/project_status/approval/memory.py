@@ -1,8 +1,8 @@
 """In-memory approval plans.
 
 Plans live in this process only. A restart drops them, and nothing here is
-written to disk. The service that confirms a plan is a later step. This
-class only stores the plan and moves it through the states below.
+written to disk. This class only stores the plan and moves it through the
+states below. Confirm decides when to release, complete, or close a plan.
 
     pending -> executing -> completed
                          -> partial

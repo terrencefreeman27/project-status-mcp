@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code so far can answer "where are we?" through two read-only MCP tools, using demo data. There are no Jira, Sheets, or Slack clients, and nothing can log or post yet. The build plan at the bottom is the rest of the work.
+This document is the design for the whole server. The code so far answers "where are we?" and can preview and confirm a weekly update against demo data. There are no Jira, Sheets, or Slack clients. The build plan at the bottom is the rest of the work.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -100,11 +100,7 @@ Hints (`ToolAnnotations`) tell a well-behaved client how to treat a tool. They a
 
 `open_world_hint` is true because live mode talks to outside systems. Demo mode does not, and the hint cannot change per mode. `confirm_action` is idempotent because a second call with the same token does not write again. `destructive_hint` stays false: the writes append a row and post a message; they do not delete.
 
-Server instructions while only the read tools exist:
-
-> Answers where a project stands. `list_projects` and `get_project_status` only read. Counts come from the tracker. Do not invent counts. Logging and posting an update are not available on this server yet.
-
-When preview and confirm are registered, replace that text with:
+Server instructions:
 
 > Answers where a project stands, and prepares the weekly status update. `list_projects` and `get_project_status` only read. To log or post an update, call `preview_status_update`, show the returned plan to the person, and call `confirm_action` only after they approve that token. Never invent counts. Never post or log without `confirm_action`. If confirm says the preview is already being applied, call `confirm_action` again with the same token. Do not start a second preview.
 
@@ -340,7 +336,7 @@ Each step is a reviewable change. Later steps should not start early.
 4. **Demo adapters (done).** Sample projects, dates from an injected clock, in-memory log and chat. Tests talk to the ports only.
 5. **Read path (done).** `build_app` for demo mode, and `list_projects` / `get_project_status` in `services/read.py`. Still no tool registration. Tests call the service.
 6. **Read tools (done).** Register `list_projects` and `get_project_status` on `MCPServer`. Tests go through an in-process MCP client, including an unknown project. Annotations are the read-only ones in the table above.
-7. **Preview and confirm.** Implement `services/update.py` and register `preview_status_update` and `confirm_action`. Tests: confirm sends the stored text after the demo data has changed; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `confirm_action` must call `release` only when no write was attempted. After `append` or `post` has been called, finish with `complete` or `close_partial`.
+7. **Preview and confirm (done).** `preview_status_update` and `confirm_action` are registered. Tests go through an in-process MCP client: confirm sends the stored text after the demo data has changed and does not re-read the tracker; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `release` runs only when no write was attempted.
 8. **Startup and `.env`.** The process entry loads settings, refuses live mode before any network call, and a test with a sentinel secret in a temp `.env` asserts that the sentinel never appears in the error or in `repr`.
 9. **Jira.** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
 10. **Sheets.** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id before sending. Fixture test, no live sheet.

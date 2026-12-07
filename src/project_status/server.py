@@ -1,6 +1,7 @@
 """MCP server process.
 
-Two read tools are registered. Preview and confirm come in a later step.
+Read tools answer where a project stands. Preview stores a plan.
+Confirm runs that plan and no other.
 """
 
 from datetime import date
@@ -11,25 +12,41 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from project_status.domain.models import Project, StatusSnapshot
+from project_status.domain.models import ConfirmResult, Preview, Project, StatusSnapshot
 from project_status.errors import StatusError
 from project_status.services import read as read_services
+from project_status.services import update as update_services
 from project_status.wiring import App, build_app
 
 SERVER_NAME = "project-status"
 
 INSTRUCTIONS = (
-    "Answers where a project stands. "
+    "Answers where a project stands, and prepares the weekly status update. "
     "list_projects and get_project_status only read. "
-    "Counts come from the tracker. Do not invent counts. "
-    "Logging and posting an update are not available on this server yet."
+    "To log or post an update, call preview_status_update, show the returned plan "
+    "to the person, and call confirm_action only after they approve that token. "
+    "Never invent counts. Never post or log without confirm_action. "
+    "If confirm says the preview is already being applied, call confirm_action again "
+    "with the same token. Do not start a second preview."
 )
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+_PREVIEW = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+_CONFIRM = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
 
 
 def create_server(app: App | None = None) -> MCPServer:
-    """Build the server and register the two read tools.
+    """Build the server and register its tools.
 
     Pass `app` in tests so the clock stays fixed. With no argument, the
     demo app is built from the environment.
@@ -81,6 +98,90 @@ def create_server(app: App | None = None) -> MCPServer:
                 zone=resolved.settings.timezone,
                 week_of=week_of,
             )
+        except (StatusError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool(title="Preview status update", annotations=_PREVIEW)
+    def preview_status_update(
+        project_key: Annotated[
+            str,
+            Field(description="Project key, such as PORTAL.", min_length=1),
+        ],
+        post_to_log: Annotated[
+            bool,
+            Field(description="Include the spreadsheet row in the plan."),
+        ] = True,
+        post_to_chat: Annotated[
+            bool,
+            Field(description="Include the chat message in the plan."),
+        ] = True,
+        week_of: Annotated[
+            date | None,
+            Field(
+                description=(
+                    "Any calendar date in the week you want. "
+                    "Omit it for the current week."
+                )
+            ),
+        ] = None,
+        note: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional sentence shown after the counts. "
+                    "It cannot change the numbers. "
+                    "At most 500 characters after extra spaces and line breaks are flattened."
+                )
+            ),
+        ] = None,
+    ) -> Preview:
+        """Prepare a weekly update and store it for approval.
+
+        Does not write the spreadsheet or post to chat.
+        Show the returned plan to the person. Pass approval_token to
+        confirm_action only after they approve it.
+        """
+        try:
+            return update_services.preview_status_update(
+                resolved.tracker,
+                resolved.status_log,
+                resolved.chat,
+                resolved.approvals,
+                project_key=project_key,
+                post_to_log=post_to_log,
+                post_to_chat=post_to_chat,
+                note=note,
+                as_of=resolved.now(),
+                zone=resolved.settings.timezone,
+                ttl_seconds=resolved.settings.approval_ttl_seconds,
+                week_of=week_of,
+            )
+        except (StatusError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool(title="Confirm status update", annotations=_CONFIRM)
+    def confirm_action(
+        approval_token: Annotated[
+            str,
+            Field(
+                description="Token returned by preview_status_update. This is the only input.",
+                min_length=1,
+            ),
+        ],
+    ) -> ConfirmResult:
+        """Run the stored preview exactly, or return the result already stored.
+
+        Does not read the tracker again. Does not accept a new note, channel,
+        or counts. A second call with the same token does not write again.
+        """
+        try:
+            return update_services.confirm_action(
+                resolved.approvals,
+                resolved.status_log,
+                resolved.chat,
+                approval_token,
+                as_of=resolved.now(),
+            )
         except StatusError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -88,5 +189,5 @@ def create_server(app: App | None = None) -> MCPServer:
 
 
 def main() -> None:
-    """Serve the read tools over stdin and stdout."""
+    """Serve the tools over stdin and stdout."""
     create_server().run(transport="stdio")
