@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code so far is the scaffold, the in-memory approval store, and the function that writes the status row and the chat text. There are no Jira, Sheets, or Slack clients, and the MCP server still has no tools. The build plan at the bottom is the rest of the work.
+This document is the design for the whole server. The code so far is the scaffold, the in-memory approval store, the status-text function, and the demo tracker, sheet, and chat. There are no Jira, Sheets, or Slack clients, and the MCP server still has no tools. The build plan at the bottom is the rest of the work.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -218,7 +218,7 @@ The ports are `Tracker`, `StatusLog`, and `Chat` (`src/project_status/ports/`). 
 
 `Chat.destination_id()` is the channel id. `Chat.post(message)` posts `message.text` only when `message.channel_id` matches. Same mismatch rule. The receipt is short and safe to show, such as a message id.
 
-Demo, Jira, Sheets, and Slack packages exist as empty homes for those implementations. No client code in this step.
+The demo package implements the three ports in memory. Jira, Sheets, and Slack are still empty. No vendor client code yet.
 
 The Jira adapter will own the status map and the working-set query (open issues, plus issues completed in the period). The Sheets adapter will append `status_log_cells` under `STATUS_LOG_HEADERS` and will not format dates itself. The Slack adapter will post the stored text and will not wrap it in another template.
 
@@ -308,12 +308,9 @@ The service-account file is the Google credential. The spreadsheet is shared wit
 
 `STATUS_MODE=demo` is the default. `build_app` will construct `DemoTracker`, `DemoStatusLog`, and `DemoChat`. No network. Confirm still goes through a real preview token, so the habit matches live mode.
 
-Sample dates are computed from the clock passed into the demo adapter, not hard-coded, so "done this week" still falls in the current week next month. Tests of the counting rules use fixed instants instead.
+Sample dates are offsets from the clock and timezone passed into `DemoTracker`, not hard-coded calendar days, so "done this week" still falls in the current week next month. The adapter does not call `datetime.now`.
 
-Two fictional projects:
-
-- Northwind Portal (`PORTAL`), a website rewrite. One to-do, one in progress, one blocked on legal copy, one completed this week, one to-do due this week.
-- Harbor Billing (`BILL`), an invoice migration. One in progress, one blocked on a finance question, one completed this week, one to-do.
+Northwind Portal (`PORTAL`) is a website rewrite. Harbor Billing (`BILL`) is an invoice migration. Each board has the usual to-do, in-progress, blocked, and done-this-week items. The sample also includes messy records: a blank title, a missing assignee, a blocker with no reason, vendor-style statuses such as `In Review` and `Waiting for legal`, and a done item from an earlier week that the working set leaves out. A status that is not in the demo map raises an error instead of being stored as to-do. The default boards only use mapped statuses.
 
 The demo log and the demo chat keep their rows and messages in memory, and they own those lists. Their destination ids are fixed (`demo-sheet`, `demo-channel`) so a plan stamped with those ids only runs against the demo sinks.
 
@@ -336,7 +333,7 @@ Each step is a reviewable change. Later steps should not start early.
 1. **Architecture and scaffold (this branch).** Domain types, counting rules and tests, ports, the approval-store interface, error types, settings loading, and an MCP server object with no tools. No vendor clients.
 2. **Approval store (done).** In-memory `ApprovalStore` and tests for the state table: expiry writes nothing, a second confirm returns the stored result, in-progress does not start a second write, `release` only happens when no write was attempted, `close_partial` does not run the plan again.
 3. **Rendering (done).** `render_status_update` turns a snapshot into the row and the chat text. Tests check that every number in the chat text matches the snapshot, the note cannot overwrite the counts line, newlines in the note become spaces, and the cell tuple matches `STATUS_LOG_HEADERS`.
-4. **Demo adapters.** Sample projects above, dates from an injected clock, in-memory log and chat. Tests talk to the ports only.
+4. **Demo adapters (done).** Sample projects, dates from an injected clock, in-memory log and chat. Tests talk to the ports only.
 5. **Read path.** `build_app` for demo mode, and `list_projects` / `get_project_status` in `services/read.py`. Still no tool registration. Tests call the service.
 6. **Read tools.** Register the two read tools on `MCPServer`. Tests go through `call_tool`, including an unknown project. Annotations are the read-only ones in the table above.
 7. **Preview and confirm.** Implement `services/update.py` and register `preview_status_update` and `confirm_action`. Tests: confirm sends the stored text after the demo data has changed; an expired token writes nothing; a second confirm does not post again; both destinations false stores nothing; preview does not call `append` or `post`; a chat failure after a successful log returns `partial` and a repeat confirm does not append another row. `confirm_action` must call `release` only when no write was attempted. After `append` or `post` has been called, finish with `complete` or `close_partial`.
