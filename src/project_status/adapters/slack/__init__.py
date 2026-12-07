@@ -1,4 +1,5 @@
-"""Slack implementation of the chat port.
+"""Slack implementation of the chat port."""
 
-No client code in this step.
-"""
+from project_status.adapters.slack.chat import SlackChat
+
+__all__ = ["SlackChat"]

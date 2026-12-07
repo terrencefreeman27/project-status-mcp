@@ -18,8 +18,9 @@ class Chat(Protocol):
     def post(self, message: ChatMessage) -> str:
         """Post `message.text` when `message.channel_id` matches `destination_id`.
 
-        Raise `DestinationMismatch` before any request when it does not.
-        Raise `UpstreamError` only after the post has been attempted.
+        Raise `DestinationMismatch` before any request when the channel does
+        not match, and when the service refuses the message before accepting
+        it. Raise `UpstreamError` when the post may have landed.
         Return a short receipt a person can read, with no secrets.
         """
         ...

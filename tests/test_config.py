@@ -144,7 +144,7 @@ def test_live_mode_reports_every_problem_in_one_error(tmp_path: Path):
     assert "xoxp-" not in message
 
 
-def test_complete_live_settings_stop_before_missing_adapters(
+def test_complete_live_settings_start_without_a_network_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     credential = tmp_path / "service-account.json"
@@ -171,6 +171,7 @@ def test_complete_live_settings_stop_before_missing_adapters(
 
     real_jira = wiring.JiraTracker
     real_sheets = wiring.SheetsStatusLog
+    real_slack = wiring.SlackChat
 
     def track_jira(resolved, **kwargs):
         order.append("jira")
@@ -180,15 +181,28 @@ def test_complete_live_settings_stop_before_missing_adapters(
         order.append("sheets")
         return real_sheets(resolved, **kwargs)
 
+    def track_slack(resolved, **kwargs):
+        order.append("slack")
+        return real_slack(resolved, **kwargs)
+
+    def explode(self, *args, **kwargs):
+        raise AssertionError("startup made a request")
+
     monkeypatch.setattr(wiring, "JiraTracker", track_jira)
     monkeypatch.setattr(wiring, "SheetsStatusLog", track_sheets)
+    monkeypatch.setattr(wiring, "SlackChat", track_slack)
+    monkeypatch.setattr("httpx.Client.request", explode)
 
-    with pytest.raises(ConfigError, match="Slack adapter is not wired yet") as caught:
-        build_app(settings)
+    app = build_app(settings)
 
-    assert order == ["jira", "sheets"]
-    assert SECRET not in str(caught.value)
+    assert order == ["jira", "sheets", "slack"]
+    assert app.chat.destination_id() == "C0123456789"
+    assert app.status_log.destination_id() == "sheet-123"
     assert SECRET not in repr(settings)
+    assert SECRET not in repr(app)
+    app.tracker.close()
+    app.status_log.close()
+    app.chat.close()
 
 
 def test_dotenv_secret_stays_out_of_the_error_and_repr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
