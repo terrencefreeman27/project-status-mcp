@@ -8,8 +8,8 @@ from project_status.errors import DestinationMismatch
 class DemoChat:
     """Messages posted during this process. The list is theirs alone."""
 
-    def __init__(self) -> None:
-        self._messages: list[ChatMessage] = []
+    def __init__(self, messages: tuple[ChatMessage, ...] = ()) -> None:
+        self._messages: list[ChatMessage] = list(messages)
 
     def destination_id(self) -> str:
         return DEMO_CHANNEL_ID

@@ -131,6 +131,30 @@ class InMemoryApprovalStore:
             stored.result = result
             stored.phase = phase
 
+    def export(self) -> list[tuple[str, str, ActionPlan, ConfirmResult | None]]:
+        """Every stored plan as (token, phase, plan, result), oldest first.
+
+        The web demo uses this to hand the state back to its browser session.
+        """
+        with self._lock:
+            return [
+                (token, stored.phase.value, stored.plan, stored.result)
+                for token, stored in self._plans.items()
+            ]
+
+    @classmethod
+    def restore(
+        cls, entries: list[tuple[str, str, ActionPlan, ConfirmResult | None]]
+    ) -> "InMemoryApprovalStore":
+        """Rebuild a store from `export` output. A finished plan must carry its result."""
+        store = cls()
+        for token, phase, plan, result in entries:
+            parsed = _Phase(phase)
+            if (parsed in _FINISHED) != (result is not None):
+                raise ValueError("Only a finished plan carries a result.")
+            store._plans[token] = _StoredPlan(plan=plan, phase=parsed, result=result)
+        return store
+
     def _require(self, token: str) -> _StoredPlan:
         """Return the record for `token`. Caller holds `self._lock`."""
         stored = self._plans.get(token)

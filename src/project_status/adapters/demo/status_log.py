@@ -8,8 +8,8 @@ from project_status.errors import DestinationMismatch
 class DemoStatusLog:
     """Rows appended during this process. The list is theirs alone."""
 
-    def __init__(self) -> None:
-        self._rows: list[StatusLogRow] = []
+    def __init__(self, rows: tuple[StatusLogRow, ...] = ()) -> None:
+        self._rows: list[StatusLogRow] = list(rows)
 
     def destination_id(self) -> str:
         return DEMO_SPREADSHEET_ID
