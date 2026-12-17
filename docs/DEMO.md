@@ -55,3 +55,49 @@ You should see outcome `completed`. The log result is `appended row 1 on sheet d
 > Confirm the same token again.
 
 You should see the same result. There is no second row and no second message.
+
+# Web demo
+
+A browser page that runs the same four tools on the same sample data, with no MCP client. It shows the path each call takes (Tools → Services → Ports → Adapters), the approval state of each token, the demo sheet, and the demo channel. It also lets you trigger three failure modes and watch the real `confirm_action` decide the outcome.
+
+The bridge is `api/index.py` (FastAPI). It refuses to start unless `STATUS_MODE=demo`, it reads no other setting, and it does not import the Jira, Sheets, or Slack adapters. It keeps no state between requests: each response carries a `session` (plans, sheet rows, chat messages, approval events) that the page sends back on the next call. The page is `web/` (React, Vite, TypeScript, Tailwind, React Flow). Visual rules are in `DESIGN.md`.
+
+## Run it locally
+
+From the repository root, in two terminals:
+
+```bash
+# 1. The bridge, on port 8000
+python3 -m venv .venv
+.venv/bin/pip install -e ".[web]"
+STATUS_MODE=demo .venv/bin/uvicorn index:app --app-dir api --port 8000
+```
+
+```bash
+# 2. The page, on port 5173. Vite proxies /api to 127.0.0.1:8000.
+npm --prefix web install
+npm --prefix web run dev
+```
+
+Open http://localhost:5173.
+
+Checks:
+
+```bash
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest
+npm --prefix web run lint
+npm --prefix web run build
+```
+
+## Script
+
+1. **Preview Status Update.** The graph lights `preview_status_update → update → Tracker, StatusLog, Chat, ApprovalStore`. StatusLog and Chat are only asked for their destination ids. The Workbench shows the frozen row, the Slack text, the token, and the expiry. The Approval Store panel shows the token as `pending`. The sheet and the channel are still empty.
+2. **Confirm Action.** One row appears in Status Log and one message in `#project-status`. The token moves `pending → executing → completed`.
+3. **Re-confirm Token.** The graph lights only `ApprovalStore.recall`. The result is the stored one, and the row and message counts do not change.
+4. **Failure mode: Slack Error or Mid-Confirm Crash**, then Preview and Confirm. The row lands, the chat post fails, and the result is `partial` with a detail that says the post may have landed. A re-confirm returns the same partial result. Nothing is re-run.
+5. **Failure mode: Sheets Error**, then Preview and Confirm. The sheet refuses before writing. The token shows `released` and goes back to `pending`. Switch to **Normal** and press **Confirm Action** again: the same token completes.
+
+## Deploy (Vercel)
+
+`vercel.json` builds `web/` into `web/dist` and rewrites `/api/*` to `api/index.py`, which Vercel's Python runtime runs with `requirements.txt`. Set `STATUS_MODE=demo` in the Vercel project's environment variables. Without it the function refuses to start. Do not add any Jira, Google, or Slack variables to that project.

@@ -320,6 +320,12 @@ Northwind Portal (`PORTAL`) is a website rewrite. Harbor Billing (`BILL`) is an 
 
 The demo log and the demo chat keep their rows and messages in memory, and they own those lists. Their destination ids are fixed (`demo-sheet`, `demo-channel`) so a plan stamped with those ids only runs against the demo sinks.
 
+### Web demo bridge
+
+`api/index.py` is a FastAPI bridge for the browser demo (`web/`). It runs only when `STATUS_MODE=demo`, builds the demo adapters itself, and does not import `wiring`, `server`, or any live adapter, so the HTTP surface never holds a live credential or a live token. It calls the same `services.read` and `services.update` functions the tools call. It is stateless: the browser sends back a session (plans with their phases, sheet rows, chat messages) that `InMemoryApprovalStore.restore`, `DemoStatusLog(rows=...)`, and `DemoChat(messages=...)` rebuild on each request.
+
+`project_status.tracing` holds an optional `TraceRecorder`. The default records nothing. `TracedTracker`, `TracedStatusLog`, `TracedChat`, and `TracedApprovalStore` wrap a port, record the port call and the adapter call behind it, and pass arguments, results, and exceptions through unchanged. Failure modes in the bridge wrap the demo adapters, so `confirm_action` alone decides completed, partial, or released.
+
 ## How time saved will be measured
 
 The method is `docs/TIMING.md`. The README has an empty table for the results. No run has been timed, so that table has no numbers. The protocol:

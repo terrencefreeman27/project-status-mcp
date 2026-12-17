@@ -106,6 +106,10 @@ Put that object in the MCP config for the client you use:
 
 Then follow [docs/DEMO.md](docs/DEMO.md). The script's target length is about a minute. It has not been timed. The sample projects are Northwind Portal (`PORTAL`) and Harbor Billing (`BILL`). Confirm writes to an in-memory sheet and channel, not to Google or Slack. A due date of today follows `STATUS_TIMEZONE`, which defaults to UTC.
 
+### Web demo
+
+A browser version of the same demo runs the real services through a small FastAPI bridge and draws each call's path through the tools, services, ports, and adapters. It needs no keys and refuses to start outside demo mode. Local run commands and the script are in [docs/DEMO.md](docs/DEMO.md#web-demo).
+
 ## Live setup
 
 Copy `.env.example` to `.env` in the directory you use as `cwd`. Set `STATUS_MODE=live`. Fill in every Jira, Sheets, and Slack value. Startup checks those values and does not call the services. The first real read or confirm does.

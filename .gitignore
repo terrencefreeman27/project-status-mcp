@@ -11,3 +11,9 @@ dist/
 build/
 *.egg-info/
 .python-version
+*.db
+*.sqlite3
+node_modules/
+web/dist/
+.vercel/
+.playwright-mcp/
