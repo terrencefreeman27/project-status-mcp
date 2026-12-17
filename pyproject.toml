@@ -12,7 +12,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# The web demo bridge (api/index.py). Vercel installs requirements.txt instead.
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30"]
+dev = ["pytest>=8", "fastapi>=0.115,<1", "uvicorn>=0.30"]
 
 [project.scripts]
 project-status = "project_status.server:main"

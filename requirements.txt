@@ -1,0 +1,4 @@
+# Vercel's Python runtime installs this for api/index.py (the demo bridge).
+# The bridge imports src/project_status directly and needs only these.
+fastapi>=0.115,<1
+pydantic>=2.7,<3
