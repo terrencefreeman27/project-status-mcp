@@ -63,35 +63,56 @@ function edgeColor(lit: LitPath, source: string, target: string, family: Family)
   return lit.nodes.get(target) === 'error' ? ERROR_COLOR : FAMILY_COLOR[family]
 }
 
-function NodeCard({ data, width, children }: { data: LayerData; width?: number; children?: React.ReactNode }) {
-  const color = FAMILY_COLOR[data.family]
+function StateBadge({ data }: { data: LayerData }) {
+  if (data.state === 'ok') {
+    return (
+      <span
+        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[12px] leading-none text-white"
+        style={{ background: FAMILY_COLOR[data.family] }}
+        role="img"
+        aria-label="done"
+      >
+        ✓
+      </span>
+    )
+  }
+  if (data.state === 'error') {
+    return (
+      <span className="shrink-0 rounded-full bg-[#FFE4E6] px-1.5 font-mono text-[12px] leading-4 text-[#9F1239]">
+        error
+      </span>
+    )
+  }
+  return null
+}
+
+interface NodeCardProps {
+  data: LayerData
+  width?: number
+  /** Narrow cards: the title wraps on its own row and the badge sits beside the subtitle. */
+  stacked?: boolean
+  children?: React.ReactNode
+}
+
+function NodeCard({ data, width, stacked = false, children }: NodeCardProps) {
   return (
     <div
       className="relative flex min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-surface py-2 pr-3 pl-4 shadow-card"
       style={{ width, borderColor: borderColor(data) }}
     >
-      <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: color }} />
+      <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: FAMILY_COLOR[data.family] }} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[14px] leading-5 font-semibold text-ink">{data.title}</div>
-        <div className="truncate font-mono text-[12px] leading-4 text-ink-muted" title={data.subtitle}>
-          {data.subtitle}
+        <div className={`text-[14px] leading-5 font-semibold text-ink ${stacked ? 'break-words' : 'truncate'}`}>
+          {data.title}
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1 truncate font-mono text-[12px] leading-4 text-ink-muted" title={data.subtitle}>
+            {data.subtitle}
+          </div>
+          {stacked && <StateBadge data={data} />}
         </div>
       </div>
-      {data.state === 'ok' && (
-        <span
-          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[12px] leading-none text-white"
-          style={{ background: color }}
-          role="img"
-          aria-label="done"
-        >
-          ✓
-        </span>
-      )}
-      {data.state === 'error' && (
-        <span className="shrink-0 rounded-full bg-[#FFE4E6] px-1.5 font-mono text-[12px] leading-4 text-[#9F1239]">
-          error
-        </span>
-      )}
+      {!stacked && <StateBadge data={data} />}
       {children}
     </div>
   )
@@ -258,7 +279,7 @@ function StackedGraph(props: LitProps) {
           <BandTitle>{COLUMNS[column]}</BandTitle>
           <div className="grid grid-cols-2 gap-2">
             {byColumn(column).map((def) => (
-              <NodeCard key={def.id} data={cardData(def, props)} />
+              <NodeCard key={def.id} data={cardData(def, props)} stacked />
             ))}
           </div>
         </div>
@@ -276,7 +297,7 @@ function StackedGraph(props: LitProps) {
             const active = props.lit.edges.has(edgeId(port.id, adapter.id))
             return (
               <Fragment key={port.id}>
-                <NodeCard data={cardData(port, props)} />
+                <NodeCard data={cardData(port, props)} stacked />
                 <span
                   aria-hidden
                   className="block"
@@ -285,7 +306,7 @@ function StackedGraph(props: LitProps) {
                     background: edgeColor(props.lit, port.id, adapter.id, adapter.family),
                   }}
                 />
-                <NodeCard data={cardData(adapter, props)} />
+                <NodeCard data={cardData(adapter, props)} stacked />
               </Fragment>
             )
           })}
