@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -6,6 +6,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useNodesInitialized,
   useReactFlow,
   type Edge,
   type Node,
@@ -20,34 +21,61 @@ import {
   edgeId,
   litPath,
   type Family,
+  type GraphNodeDef,
+  type LitPath,
 } from '../graph'
 
 const COLUMN_GAP = 272
 const ROW_GAP = 84
 const NODE_WIDTH = 212
+// At least 16px between the outermost nodes and the canvas edge.
+const FIT_VIEW = { padding: '24px' } as const
+const IDLE_BORDER = '#E2E8F0'
+const IDLE_EDGE = '#CBD5E1'
+// Text color of the `partial` pill in DESIGN.md, already used by the error badge.
+const ERROR_COLOR = '#9F1239'
+const NARROW_QUERY = '(max-width: 639px)'
 
+type NodeState = 'idle' | 'current' | 'ok' | 'error'
 type LayerData = {
   title: string
   subtitle: string
   family: Family
-  state: 'idle' | 'current' | 'ok' | 'error'
+  state: NodeState
 }
 type LayerNode = Node<LayerData, 'layer'>
 type ColumnNode = Node<{ title: string }, 'column'>
 
-function LayerNodeView({ data }: NodeProps<LayerNode>) {
+function nodeState(id: string, lit: LitPath, finished: boolean): NodeState {
+  const status = lit.nodes.get(id)
+  if (status === 'error') return 'error'
+  if (status === 'ok') return !finished && lit.current === id ? 'current' : 'ok'
+  return 'idle'
+}
+
+function borderColor(data: LayerData): string {
+  if (data.state === 'error') return ERROR_COLOR
+  return data.state === 'idle' ? IDLE_BORDER : FAMILY_COLOR[data.family]
+}
+
+function edgeColor(lit: LitPath, source: string, target: string, family: Family): string {
+  if (!lit.edges.has(edgeId(source, target))) return IDLE_EDGE
+  return lit.nodes.get(target) === 'error' ? ERROR_COLOR : FAMILY_COLOR[family]
+}
+
+function NodeCard({ data, width, children }: { data: LayerData; width?: number; children?: React.ReactNode }) {
   const color = FAMILY_COLOR[data.family]
-  const lit = data.state !== 'idle'
   return (
     <div
-      className="relative flex items-center gap-2 overflow-hidden rounded-lg border bg-surface py-2 pr-3 pl-4 shadow-card"
-      style={{ width: NODE_WIDTH, borderColor: lit ? color : '#E2E8F0' }}
+      className="relative flex min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-surface py-2 pr-3 pl-4 shadow-card"
+      style={{ width, borderColor: borderColor(data) }}
     >
       <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: color }} />
-      <Handle type="target" position={Position.Left} isConnectable={false} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-[14px] leading-5 font-semibold text-ink">{data.title}</div>
-        <div className="truncate font-mono text-[12px] leading-4 text-ink-muted">{data.subtitle}</div>
+        <div className="truncate font-mono text-[12px] leading-4 text-ink-muted" title={data.subtitle}>
+          {data.subtitle}
+        </div>
       </div>
       {data.state === 'ok' && (
         <span
@@ -64,8 +92,17 @@ function LayerNodeView({ data }: NodeProps<LayerNode>) {
           error
         </span>
       )}
-      <Handle type="source" position={Position.Right} isConnectable={false} />
+      {children}
     </div>
+  )
+}
+
+function LayerNodeView({ data }: NodeProps<LayerNode>) {
+  return (
+    <NodeCard data={data} width={NODE_WIDTH}>
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <Handle type="source" position={Position.Right} isConnectable={false} />
+    </NodeCard>
   )
 }
 
@@ -82,18 +119,37 @@ function ColumnNodeView({ data }: NodeProps<ColumnNode>) {
 
 const nodeTypes = { layer: LayerNodeView, column: ColumnNodeView }
 
-function FitOnResize({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
+/** Refit once nodes are measured and whenever the canvas changes size. */
+function FitView({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
   const { fitView } = useReactFlow()
+  const measured = useNodesInitialized()
   useEffect(() => {
     const element = target.current
-    if (!element) return
-    const observer = new ResizeObserver(() => {
-      void fitView({ padding: 0.06 })
-    })
+    if (!element || !measured) return
+    let frame = 0
+    const refit = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => void fitView(FIT_VIEW))
+    }
+    const observer = new ResizeObserver(refit)
     observer.observe(element)
-    return () => observer.disconnect()
-  }, [fitView, target])
+    refit()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [fitView, measured, target])
   return null
+}
+
+function subscribeNarrow(onChange: () => void) {
+  const query = window.matchMedia(NARROW_QUERY)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+
+function useNarrow(): boolean {
+  return useSyncExternalStore(subscribeNarrow, () => window.matchMedia(NARROW_QUERY).matches)
 }
 
 interface GraphProps {
@@ -101,10 +157,13 @@ interface GraphProps {
   revealed: number
 }
 
-function GraphCanvas({ steps, revealed }: GraphProps) {
+interface LitProps {
+  lit: LitPath
+  finished: boolean
+}
+
+function FlowCanvas({ lit, finished }: LitProps) {
   const wrapper = useRef<HTMLDivElement>(null)
-  const lit = useMemo(() => litPath(steps, revealed), [steps, revealed])
-  const finished = revealed >= steps.length
 
   const nodes = useMemo<Array<LayerNode | ColumnNode>>(() => {
     const columns: ColumnNode[] = COLUMNS.map((title, index) => ({
@@ -116,39 +175,32 @@ function GraphCanvas({ steps, revealed }: GraphProps) {
       selectable: false,
       focusable: false,
     }))
-    const layers: LayerNode[] = GRAPH_NODES.map((def) => {
-      const status = lit.nodes.get(def.id)
-      let state: LayerData['state'] = 'idle'
-      if (status === 'error') state = 'error'
-      else if (status === 'ok') state = !finished && lit.current === def.id ? 'current' : 'ok'
-      return {
-        id: def.id,
-        type: 'layer',
-        position: { x: def.column * COLUMN_GAP, y: 32 + def.row * ROW_GAP },
-        data: { title: def.title, subtitle: def.subtitle, family: def.family, state },
-        draggable: false,
-        selectable: false,
-        focusable: false,
-      }
-    })
+    const layers: LayerNode[] = GRAPH_NODES.map((def) => ({
+      id: def.id,
+      type: 'layer',
+      position: { x: def.column * COLUMN_GAP, y: 32 + def.row * ROW_GAP },
+      data: { title: def.title, subtitle: def.subtitle, family: def.family, state: nodeState(def.id, lit, finished) },
+      draggable: false,
+      selectable: false,
+      focusable: false,
+    }))
     return [...columns, ...layers]
   }, [lit, finished])
 
   const edges = useMemo<Edge[]>(
     () =>
       GRAPH_EDGES.map(([source, target]) => {
-        const id = edgeId(source, target)
-        const active = lit.edges.has(id)
+        const active = lit.edges.has(edgeId(source, target))
         const family = GRAPH_NODES.find((node) => node.id === target)?.family ?? 'service'
         return {
-          id,
+          id: edgeId(source, target),
           source,
           target,
           focusable: false,
           selectable: false,
           zIndex: active ? 1 : 0,
           style: {
-            stroke: active ? FAMILY_COLOR[family] : '#CBD5E1',
+            stroke: edgeColor(lit, source, target, family),
             strokeWidth: active ? 2 : 1.5,
           },
         }
@@ -163,7 +215,7 @@ function GraphCanvas({ steps, revealed }: GraphProps) {
         edges={edges}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.06 }}
+        fitViewOptions={FIT_VIEW}
         minZoom={0.2}
         nodesDraggable={false}
         nodesConnectable={false}
@@ -178,11 +230,76 @@ function GraphCanvas({ steps, revealed }: GraphProps) {
         preventScrolling={false}
         aria-label="Hexagonal path: tools, services, ports, adapters"
       >
-        <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#CBD5E1" bgColor="#F8FAFC" />
-        <FitOnResize target={wrapper} />
+        <Background variant={BackgroundVariant.Dots} gap={16} size={1} color={IDLE_EDGE} bgColor="#F8FAFC" />
+        <FitView target={wrapper} />
       </ReactFlow>
     </div>
   )
+}
+
+const byColumn = (column: number) => GRAPH_NODES.filter((node) => node.column === column)
+
+function cardData(def: GraphNodeDef, { lit, finished }: LitProps): LayerData {
+  return { title: def.title, subtitle: def.subtitle, family: def.family, state: nodeState(def.id, lit, finished) }
+}
+
+function BandTitle({ children }: { children: React.ReactNode }) {
+  return <h3 className="text-[12px] font-medium tracking-wide text-ink-muted uppercase">{children}</h3>
+}
+
+/** Under 640px: the same path, stacked top to bottom at full text size. */
+function StackedGraph(props: LitProps) {
+  const ports = byColumn(2)
+  const adapters = byColumn(3)
+  return (
+    <div className="flex flex-col gap-4 p-4" role="group" aria-label="Hexagonal path: tools, services, ports, adapters">
+      {[0, 1].map((column) => (
+        <div key={column} className="flex flex-col gap-2">
+          <BandTitle>{COLUMNS[column]}</BandTitle>
+          <div className="grid grid-cols-2 gap-2">
+            {byColumn(column).map((def) => (
+              <NodeCard key={def.id} data={cardData(def, props)} />
+            ))}
+          </div>
+        </div>
+      ))}
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-[1fr_16px_1fr] gap-x-2">
+          <BandTitle>{COLUMNS[2]}</BandTitle>
+          <span />
+          <BandTitle>{COLUMNS[3]}</BandTitle>
+        </div>
+        <div className="grid grid-cols-[1fr_16px_1fr] items-center gap-x-2 gap-y-2">
+          {ports.map((port) => {
+            const adapter = adapters.find((def) => def.row === port.row)
+            if (!adapter) return null
+            const active = props.lit.edges.has(edgeId(port.id, adapter.id))
+            return (
+              <Fragment key={port.id}>
+                <NodeCard data={cardData(port, props)} />
+                <span
+                  aria-hidden
+                  className="block"
+                  style={{
+                    height: active ? 2 : 1.5,
+                    background: edgeColor(props.lit, port.id, adapter.id, adapter.family),
+                  }}
+                />
+                <NodeCard data={cardData(adapter, props)} />
+              </Fragment>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function GraphCanvas({ steps, revealed }: GraphProps) {
+  const lit = useMemo(() => litPath(steps, revealed), [steps, revealed])
+  const finished = revealed >= steps.length
+  const narrow = useNarrow()
+  return narrow ? <StackedGraph lit={lit} finished={finished} /> : <FlowCanvas lit={lit} finished={finished} />
 }
 
 export default function Graph(props: GraphProps) {

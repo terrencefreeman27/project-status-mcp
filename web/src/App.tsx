@@ -208,7 +208,7 @@ export default function App() {
         </div>
         <section
           aria-label="Architecture graph"
-          className="h-[280px] min-w-0 overflow-hidden rounded-lg border border-border bg-canvas shadow-card sm:h-[400px] xl:col-start-1 xl:row-start-1 xl:h-auto xl:min-h-[520px]"
+          className="min-w-0 overflow-hidden rounded-lg border border-border bg-canvas shadow-card sm:h-[400px] xl:col-start-1 xl:row-start-1 xl:h-auto xl:min-h-[520px]"
         >
           <Graph steps={steps} revealed={revealed} />
         </section>

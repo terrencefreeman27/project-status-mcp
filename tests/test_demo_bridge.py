@@ -222,6 +222,10 @@ def test_chat_failure_after_the_row_is_partial(client, mode):
     assert phases(data["state"], token) == ["pending", "executing", "partial"]
     post = next(step for step in data["trace"] if step["label"] == "DemoChat.post")
     assert post["status"] == "error"
+    # The graph lights Demo Slack and the Chat -> Demo Slack edge from these ids.
+    assert post["node_id"] == "adapter.demo_slack"
+    port = data["trace"][data["trace"].index(post) - 1]
+    assert (port["node_id"], port["status"]) == ("port.chat", "error")
 
     again = visitor.confirm(token, "normal")
     assert again["result"] == result
