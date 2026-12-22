@@ -1,70 +1,88 @@
 @import 'tailwindcss';
-@import '@xyflow/react/dist/base.css';
 
-/* Tokens from DESIGN.md. No other colors, fonts, or radii. */
+/* Tokens from specs/product-first-redesign.md. */
 @theme {
-  --color-canvas: #f8fafc;
-  --color-canvas-dot: #cbd5e1;
+  --color-canvas: #fbfbfa;
+  --color-section: #f7f6f3;
+  --color-track: #f1f0ee;
   --color-surface: #ffffff;
-  --color-border: #e2e8f0;
-  --color-ink: #0f172a;
-  --color-ink-2: #475569;
-  --color-ink-muted: #64748b;
-  --color-code-bg: #0f172a;
-  --color-code-fg: #e2e8f0;
-  --color-edge: #cbd5e1;
+  --color-border: #e6e6e3;
+  --color-ink: #1f2328;
+  --color-ink-2: #57606a;
 
-  --color-tool: #4f46e5;
-  --color-tracker: #2563eb;
-  --color-log: #059669;
-  --color-chat: #7c3aed;
-  --color-store: #d97706;
+  --color-slate: #0f172a;
+  --color-slate-raised: #1e293b;
+  --color-slate-line: #334155;
+  --color-slate-ink: #e2e8f0;
+  --color-slate-ink-2: #a3b1c6;
 
-  --color-badge-bg: #eef2ff;
-  --color-badge-fg: #3730a3;
+  --color-focus: #4f46e5;
+
+  --radius-card: 12px;
+  --radius-control: 8px;
 
   --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.04);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.04);
+
+  --animate-settle: settle 240ms cubic-bezier(0.16, 1, 0.3, 1);
+
+  @keyframes settle {
+    from {
+      opacity: 0.4;
+      transform: translateY(4px);
+    }
+  }
 }
 
 html {
   background: var(--color-canvas);
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 14px;
   line-height: 1.5;
+  /* The top bar is 64px and sticks from 640px up. */
+  @media (min-width: 640px) {
+    scroll-padding-top: 64px;
+  }
   -webkit-font-smoothing: antialiased;
 }
 
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+button,
+summary {
+  cursor: pointer;
+}
+
+::selection {
+  background: #dcdafb;
+  color: var(--color-ink);
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #c9c8c4 transparent;
+}
+
 :focus-visible {
-  outline: 2px solid #4f46e5;
+  outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
 
-/* React Flow: light hairline graph. */
-.react-flow {
-  --xy-background-color: var(--color-canvas);
-}
-.react-flow__attribution {
-  background: transparent;
-  font-size: 12px;
-}
-.react-flow__attribution a {
-  color: var(--color-ink-muted);
-}
-.react-flow__handle {
-  opacity: 0;
-  pointer-events: none;
-}
-.react-flow__edge-path {
-  transition: stroke 150ms ease-out, stroke-width 150ms ease-out;
+/* Indigo alone is too dim on slate, so a light line fills the 2px offset. */
+.on-slate :focus-visible {
+  box-shadow: 0 0 0 2px var(--color-slate-ink);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  .react-flow__edge-path {
+  * {
+    animation: none !important;
     transition: none !important;
   }
 }

@@ -109,6 +109,13 @@ export interface DemoResponse<R = unknown> {
 
 export type FailureMode = 'normal' | 'slack_error' | 'mid_confirm_crash' | 'sheets_error'
 
+export const FAILURE_MODES: Record<FailureMode, string> = {
+  normal: 'Normal',
+  slack_error: 'Slack error',
+  mid_confirm_crash: 'Mid-confirm crash',
+  sheets_error: 'Sheets error',
+}
+
 export type Endpoint = 'list-projects' | 'get-status' | 'preview' | 'confirm' | 'reset'
 
 export const EMPTY_STATE: DemoState = {
@@ -120,13 +127,9 @@ export const EMPTY_STATE: DemoState = {
 
 async function parse<R>(response: Response): Promise<DemoResponse<R>> {
   if (!response.ok) {
-    throw new Error(`The demo bridge answered HTTP ${response.status}.`)
+    throw new Error(`HTTP ${response.status}`)
   }
   return (await response.json()) as DemoResponse<R>
-}
-
-export async function fetchState(): Promise<DemoResponse> {
-  return parse(await fetch('/api/demo/state'))
 }
 
 export async function call<R>(

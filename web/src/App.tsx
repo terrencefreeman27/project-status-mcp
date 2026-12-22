@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   EMPTY_STATE,
+  FAILURE_MODES,
   call,
-  fetchState,
   type ConfirmResult,
   type DemoResponse,
   type DemoState,
@@ -11,269 +11,233 @@ import {
   type Preview,
   type Project,
   type Snapshot,
-  type TraceStep,
 } from './api'
-import Graph from './components/Graph'
+import Demo, { type Approval, type Problem } from './components/Demo'
 import HowItWorks from './components/HowItWorks'
-import Inspector, { type Run } from './components/Inspector'
-import Workbench from './components/Workbench'
-import { Button } from './components/ui'
-import { statusOf, type Outcome } from './outcome'
+import UnderTheHood, { type Run } from './components/UnderTheHood'
+import { SEGMENT_TRACK, segment } from './components/segment'
+import { Icon } from './components/ui'
 import { openView, useView, type View } from './view'
-
-const STEP_MS = 150
-
-const FAILURE_MODES: Array<[FailureMode, string]> = [
-  ['normal', 'Normal'],
-  ['slack_error', 'Slack Error'],
-  ['mid_confirm_crash', 'Mid-Confirm Crash'],
-  ['sheets_error', 'Sheets Error'],
-]
 
 const VIEWS: Array<[View, string]> = [
   ['demo', 'Live Demo'],
   ['how-it-works', 'How It Works'],
 ]
 
-function prefersReducedMotion(): boolean {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
+const MAX_RUNS = 25
 
 export default function App() {
-  const [project, setProject] = useState('PORTAL')
-  const [failureMode, setFailureMode] = useState<FailureMode>('normal')
-  const [session, setSession] = useState<unknown>(null)
-  const [state, setState] = useState<DemoState>(EMPTY_STATE)
-  const [steps, setSteps] = useState<TraceStep[]>([])
-  const [revealed, setRevealed] = useState(0)
-  const [runs, setRuns] = useState<Run[]>([])
-  const [preview, setPreview] = useState<Preview | null>(null)
-  const [confirmedToken, setConfirmedToken] = useState<string | null>(null)
-  const [last, setLast] = useState<Outcome | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [bridgeError, setBridgeError] = useState<string | null>(null)
-  const nextRun = useRef(1)
   const view = useView()
-  const demoToggle = useRef<HTMLButtonElement>(null)
+  const [hoodOpen, setHoodOpen] = useState(false)
+  const [project, setProject] = useState('PORTAL')
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [preview, setPreview] = useState<Preview | null>(null)
+  const [approval, setApproval] = useState<Approval | null>(null)
+  const [state, setState] = useState<DemoState>(EMPTY_STATE)
+  const [runs, setRuns] = useState<Run[]>([])
+  const [failureMode, setFailureMode] = useState<FailureMode>('normal')
+  const [problem, setProblem] = useState<Problem | null>(null)
+  const [inFlight, setInFlight] = useState(0)
 
-  useEffect(() => {
-    document.title = `project-status-mcp · ${view === 'demo' ? 'live demo' : 'how it works'}`
+  // The browser carries the demo session, so calls run one at a time and each sends the last answer's session.
+  const session = useRef<unknown>(null)
+  const queue = useRef<Promise<unknown>>(Promise.resolve())
+  const nextRun = useRef(1)
+  const hoodToggle = useRef<HTMLButtonElement>(null)
+  const demoTab = useRef<HTMLAnchorElement>(null)
+  const shownView = useRef(view)
+
+  useLayoutEffect(() => {
+    document.title = `project-status-mcp · ${view === 'demo' ? 'Live demo' : 'How it works'}`
+    if (shownView.current !== view) window.scrollTo(0, 0)
+    shownView.current = view
   }, [view])
 
-  useEffect(() => {
-    fetchState()
-      .then((data) => {
-        setState(data.state)
-        setSession(data.session)
+  const send = useCallback(
+    <R,>(step: Problem['step'], endpoint: Endpoint, args: Record<string, unknown>): Promise<DemoResponse<R> | null> => {
+      const task = queue.current.then(async () => {
+        setInFlight((n) => n + 1)
+        try {
+          const data = await call<R>(endpoint, endpoint === 'reset' ? {} : { ...args, session: session.current })
+          session.current = data.session
+          setState(data.state)
+          setProblem(null)
+          return data
+        } catch (error) {
+          setProblem({
+            step,
+            text: `The demo did not respond (${(error as Error).message}). Wait a moment, then try again.`,
+          })
+          return null
+        } finally {
+          setInFlight((n) => n - 1)
+        }
       })
-      .catch((error: Error) => setBridgeError(error.message))
-  }, [])
-
-  // Light the traced path one step at a time. Nothing loops at rest.
-  useEffect(() => {
-    if (revealed >= steps.length) return
-    const timer = window.setTimeout(() => setRevealed((n) => n + 1), STEP_MS)
-    return () => window.clearTimeout(timer)
-  }, [revealed, steps])
-
-  const showTrace = useCallback((trace: TraceStep[]) => {
-    setSteps(trace)
-    setRevealed(prefersReducedMotion() ? trace.length : 0)
-  }, [])
-
-  const run = useCallback(
-    async <R,>(tool: string, endpoint: Endpoint, args: Record<string, unknown>): Promise<DemoResponse<R> | null> => {
-      setBusy(true)
-      try {
-        const data = await call<R>(endpoint, { ...args, session })
-        setBridgeError(null)
-        setSession(data.session)
-        setState(data.state)
-        showTrace(data.trace)
-        const outcome: Outcome = data.error
-          ? { tool, error: data.error, status: errorStatus(tool, args, data) }
-          : ({ tool, result: data.result } as Outcome)
-        setLast(outcome)
-        const total = data.trace.reduce((max, s) => Math.max(max, s.start_ms + s.duration_ms), 0)
-        const id = nextRun.current++
-        setRuns((previous) => [
-          {
-            id,
-            tool,
-            status: statusOf(outcome),
-            at: new Date().toISOString(),
-            totalMs: total,
-            steps: data.trace,
-            request: { method: 'POST', path: `/api/demo/${endpoint}`, body: { ...args, session: '…omitted' } },
-            response: { result: data.result, error: data.error },
-          },
-          ...previous.slice(0, 24),
-        ])
-        return data
-      } catch (error) {
-        setBridgeError((error as Error).message)
-        return null
-      } finally {
-        setBusy(false)
-      }
+      queue.current = task
+      return task
     },
-    [session, showTrace],
+    [],
   )
 
-  const onPreview = async () => {
-    const data = await run<Preview>('preview_status_update', 'preview', { project_key: project })
-    if (data?.result) setPreview(data.result)
+  const runTool = useCallback(
+    async <R,>(tool: string, step: Problem['step'], endpoint: Endpoint, args: Record<string, unknown>) => {
+      const data = await send<R>(step, endpoint, args)
+      if (!data) return null
+      const { result, error, trace, state: after } = data
+      const token = args.approval_token ?? (result as { approval_token?: string } | null)?.approval_token
+      const run: Run = {
+        id: nextRun.current++,
+        tool,
+        ok: error === null,
+        at: new Date().toISOString(),
+        token: typeof token === 'string' ? token : null,
+        trace,
+        request: { method: 'POST', path: `/api/demo/${endpoint}`, body: { ...args, session: '(omitted)' } },
+        response: { result, error, trace, state: after, session: '(omitted)' },
+      }
+      setRuns((previous) => [run, ...previous].slice(0, MAX_RUNS))
+      // An approval explains its own error in step 3.
+      if (error && endpoint !== 'confirm') setProblem({ step, text: error.message })
+      return data
+    },
+    [send],
+  )
+
+  const loadStatus = useCallback(
+    async (key: string) => {
+      const data = await runTool<Snapshot>('get_project_status', 1, 'get-status', { project_key: key })
+      if (data?.result) setSnapshot(data.result)
+    },
+    [runTool],
+  )
+
+  useEffect(() => {
+    void queue.current.then(() => loadStatus('PORTAL'))
+  }, [loadStatus])
+
+  const switchProject = (key: string) => {
+    setProject(key)
+    setPreview(null)
+    setApproval(null)
+    void loadStatus(key)
   }
 
-  const confirm = async (token: string) => {
-    const data = await run<ConfirmResult>('confirm_action', 'confirm', {
+  const previewUpdate = async () => {
+    const data = await runTool<Preview>('preview_status_update', 2, 'preview', { project_key: project })
+    if (!data?.result) return
+    setPreview(data.result)
+    setApproval(null)
+  }
+
+  const approve = async () => {
+    if (!preview) return
+    const token = preview.approval_token
+    const plan = state.plans.find((p) => p.token === token)
+    const count = (s: DemoState) => ({ rows: s.sheet.rows.length, messages: s.messages.length })
+    const data = await runTool<ConfirmResult>('confirm_action', 3, 'confirm', {
       approval_token: token,
       failure_mode: failureMode,
     })
-    if (data) setConfirmedToken(token)
+    if (!data) return
+    setApproval({
+      result: data.result,
+      error: data.error,
+      repeat: plan?.result ? { before: count(state), after: count(data.state) } : null,
+    })
   }
 
-  const onReset = async () => {
-    setBusy(true)
-    try {
-      const data = await call('reset', {})
-      setSession(data.session)
-      setState(data.state)
-      setSteps([])
-      setRevealed(0)
-      setRuns([])
-      setPreview(null)
-      setConfirmedToken(null)
-      setLast(null)
-      setBridgeError(null)
-    } catch (error) {
-      setBridgeError((error as Error).message)
-    } finally {
-      setBusy(false)
-    }
+  const reset = async () => {
+    if (!(await send(3, 'reset', {}))) return
+    setRuns([])
+    setPreview(null)
+    setApproval(null)
+    setFailureMode('normal')
   }
 
-  const previewPlan = preview ? state.plans.find((p) => p.token === preview.approval_token) : undefined
+  const closeHood = () => {
+    setHoodOpen(false)
+    hoodToggle.current?.focus()
+  }
+
+  const busy = inFlight > 0
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1600px] flex-col gap-4 px-4 py-4 sm:px-6 sm:py-6">
-      <header className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4 shadow-card lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <h1 className="text-[20px] leading-7 font-semibold text-ink">project-status-mcp</h1>
-          <span className="rounded-full bg-badge-bg px-2 py-0.5 font-mono text-[12px] text-badge-fg">
-            DEMO MODE · 0 API KEYS
-          </span>
-          <div role="group" aria-label="View" className="flex">
+    <>
+      <header className="z-20 border-b border-border bg-canvas sm:sticky sm:top-0">
+        <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3 sm:h-16 sm:flex-nowrap sm:px-6 sm:py-0">
+          <span className="text-[15px] font-semibold tracking-[-0.01em]">project-status-mcp</span>
+          <nav aria-label="View" className={`${SEGMENT_TRACK} max-sm:order-last max-sm:w-full`}>
             {VIEWS.map(([id, label]) => (
-              <button
+              <a
                 key={id}
-                ref={id === 'demo' ? demoToggle : undefined}
-                type="button"
-                aria-pressed={view === id}
-                onClick={() => openView(id)}
-                className="relative -ml-px h-[32px] border border-border bg-surface px-[12px] text-[14px] font-medium whitespace-nowrap text-ink-2 transition-colors duration-150 first:ml-0 first:rounded-l-[8px] last:rounded-r-[8px] hover:bg-canvas focus-visible:z-20 aria-pressed:z-10 aria-pressed:border-tool aria-pressed:bg-badge-bg aria-pressed:text-badge-fg"
+                ref={id === 'demo' ? demoTab : undefined}
+                href={`#${id}`}
+                aria-current={view === id ? 'page' : undefined}
+                className={segment(view === id)}
               >
                 {label}
-              </button>
+              </a>
             ))}
-          </div>
-        </div>
-        {/* These only drive the demo. On wide screens they keep their space so the top bar does not jump. */}
-        <div className={`flex flex-wrap items-end gap-2 ${view === 'demo' ? '' : 'max-lg:hidden lg:invisible'}`}>
-          <Field label="Project" id="project">
-            <select
-              id="project"
-              value={project}
-              disabled={busy}
-              onChange={(e) => setProject(e.target.value)}
-              className="h-8 rounded-lg border border-border bg-surface px-2 text-[14px] text-ink"
-            >
-              <option value="PORTAL">PORTAL · Northwind Portal</option>
-              <option value="BILL">BILL · Harbor Billing</option>
-            </select>
-          </Field>
-          <Field label="Failure mode" id="failure-mode">
-            <select
-              id="failure-mode"
-              value={failureMode}
-              disabled={busy}
-              onChange={(e) => setFailureMode(e.target.value as FailureMode)}
-              className="h-8 rounded-lg border border-border bg-surface px-2 text-[14px] text-ink"
-            >
-              {FAILURE_MODES.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Button disabled={busy} onClick={onReset}>
-            Reset
-          </Button>
+          </nav>
+          {/* Keeps its space on How It Works so the bar does not jump. */}
+          <button
+            ref={hoodToggle}
+            type="button"
+            aria-pressed={hoodOpen}
+            onClick={() => setHoodOpen(!hoodOpen)}
+            className={`flex h-9 items-center gap-2 rounded-control border px-3 text-sm font-medium transition-colors duration-150 ${
+              hoodOpen
+                ? 'border-slate bg-slate text-white hover:bg-slate-raised'
+                : 'border-border bg-surface text-ink hover:bg-section'
+            } ${view === 'demo' ? '' : 'invisible'}`}
+          >
+            <Icon name="code" />
+            Under the hood
+          </button>
         </div>
       </header>
 
-      {/* Hidden, not unmounted, so demo state survives a switch. Not display: none, because the graph
-          would fit itself to a zero-size canvas. The negative margin cancels the page gap. */}
-      <div className={`flex flex-col gap-4 ${view === 'demo' ? '' : 'invisible -mb-4 h-0 overflow-hidden'}`}>
-        {bridgeError && (
-          <p role="alert" className="rounded-lg border border-border bg-surface p-3 text-[14px] text-[#9F1239]">
-            {bridgeError} Start the bridge with the commands in docs/DEMO.md.
-          </p>
-        )}
-
-        <main className="grid grid-cols-1 gap-4 xl:grid-cols-[3fr_2fr]">
-          <div className="min-w-0 xl:col-start-2 xl:row-start-1">
-            <Workbench
-              busy={busy}
-              preview={preview}
-              previewPlan={previewPlan}
-              confirmedToken={confirmedToken}
-              last={last}
-              onList={() => void run<Project[]>('list_projects', 'list-projects', {})}
-              onStatus={() => void run<Snapshot>('get_project_status', 'get-status', { project_key: project })}
-              onPreview={() => void onPreview()}
-              onConfirm={() => preview && void confirm(preview.approval_token)}
-              onReconfirm={() => confirmedToken && void confirm(confirmedToken)}
-            />
-          </div>
-          <section
-            aria-label="Architecture graph"
-            className="min-w-0 overflow-hidden rounded-lg border border-border bg-canvas shadow-card sm:h-[400px] xl:col-start-1 xl:row-start-1 xl:h-auto xl:min-h-[520px]"
-          >
-            <Graph steps={steps} revealed={revealed} />
-          </section>
+      {/* Hidden, not unmounted, so the demo survives a tab switch. */}
+      <div hidden={view !== 'demo'}>
+        <main className="mx-auto flex max-w-[1200px] flex-col gap-10 px-4 pt-8 pb-16 sm:px-6 sm:pt-12">
+          <Demo
+            busy={busy}
+            project={project}
+            snapshot={snapshot?.project.key === project ? snapshot : null}
+            preview={preview?.plan.project_key === project ? preview : null}
+            approval={approval}
+            state={state}
+            problem={problem}
+            simulating={failureMode === 'normal' ? null : FAILURE_MODES[failureMode]}
+            onProject={switchProject}
+            onRefresh={() => void loadStatus(project)}
+            onPreview={() => void previewUpdate()}
+            onApprove={() => void approve()}
+            onReset={() => void reset()}
+            onStopSimulating={() => setFailureMode('normal')}
+          />
         </main>
-
-        <Inspector runs={runs} state={state} />
+        {hoodOpen && (
+          <UnderTheHood
+            busy={busy}
+            runs={runs}
+            state={state}
+            failureMode={failureMode}
+            onFailureMode={setFailureMode}
+            onListProjects={() => void runTool<Project[]>('list_projects', 1, 'list-projects', {})}
+            onClose={closeHood}
+          />
+        )}
       </div>
 
       {view === 'how-it-works' && (
         <HowItWorks
           onTryDemo={() => {
             openView('demo')
-            demoToggle.current?.focus()
+            demoTab.current?.focus()
           }}
         />
       )}
-    </div>
-  )
-}
-
-function errorStatus(tool: string, args: Record<string, unknown>, data: DemoResponse): Run['status'] {
-  if (tool !== 'confirm_action') return 'error'
-  const token = args.approval_token
-  const mine = data.state.events.filter((e) => e.token === token)
-  return mine.at(-1)?.phase === 'released' ? 'released' : 'error'
-}
-
-function Field({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-[12px] text-ink-muted">
-        {label}
-      </label>
-      {children}
-    </div>
+    </>
   )
 }
