@@ -14,10 +14,12 @@ import {
   type TraceStep,
 } from './api'
 import Graph from './components/Graph'
+import HowItWorks from './components/HowItWorks'
 import Inspector, { type Run } from './components/Inspector'
 import Workbench from './components/Workbench'
 import { Button } from './components/ui'
 import { statusOf, type Outcome } from './outcome'
+import { openView, useView, type View } from './view'
 
 const STEP_MS = 150
 
@@ -26,6 +28,11 @@ const FAILURE_MODES: Array<[FailureMode, string]> = [
   ['slack_error', 'Slack Error'],
   ['mid_confirm_crash', 'Mid-Confirm Crash'],
   ['sheets_error', 'Sheets Error'],
+]
+
+const VIEWS: Array<[View, string]> = [
+  ['demo', 'Live Demo'],
+  ['how-it-works', 'How It Works'],
 ]
 
 function prefersReducedMotion(): boolean {
@@ -46,6 +53,12 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [bridgeError, setBridgeError] = useState<string | null>(null)
   const nextRun = useRef(1)
+  const view = useView()
+  const demoToggle = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    document.title = `project-status-mcp · ${view === 'demo' ? 'live demo' : 'how it works'}`
+  }, [view])
 
   useEffect(() => {
     fetchState()
@@ -150,8 +163,23 @@ export default function App() {
           <span className="rounded-full bg-badge-bg px-2 py-0.5 font-mono text-[12px] text-badge-fg">
             DEMO MODE · 0 API KEYS
           </span>
+          <div role="group" aria-label="View" className="flex">
+            {VIEWS.map(([id, label]) => (
+              <button
+                key={id}
+                ref={id === 'demo' ? demoToggle : undefined}
+                type="button"
+                aria-pressed={view === id}
+                onClick={() => openView(id)}
+                className="relative -ml-px h-[32px] border border-border bg-surface px-[12px] text-[14px] font-medium whitespace-nowrap text-ink-2 transition-colors duration-150 first:ml-0 first:rounded-l-[8px] last:rounded-r-[8px] hover:bg-canvas focus-visible:z-20 aria-pressed:z-10 aria-pressed:border-tool aria-pressed:bg-badge-bg aria-pressed:text-badge-fg"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex flex-wrap items-end gap-2">
+        {/* These only drive the demo. On wide screens they keep their space so the top bar does not jump. */}
+        <div className={`flex flex-wrap items-end gap-2 ${view === 'demo' ? '' : 'max-lg:hidden lg:invisible'}`}>
           <Field label="Project" id="project">
             <select
               id="project"
@@ -185,36 +213,49 @@ export default function App() {
         </div>
       </header>
 
-      {bridgeError && (
-        <p role="alert" className="rounded-lg border border-border bg-surface p-3 text-[14px] text-[#9F1239]">
-          {bridgeError} Start the bridge with the commands in docs/DEMO.md.
-        </p>
+      {/* Hidden, not unmounted, so demo state survives a switch. Not display: none, because the graph
+          would fit itself to a zero-size canvas. The negative margin cancels the page gap. */}
+      <div className={`flex flex-col gap-4 ${view === 'demo' ? '' : 'invisible -mb-4 h-0 overflow-hidden'}`}>
+        {bridgeError && (
+          <p role="alert" className="rounded-lg border border-border bg-surface p-3 text-[14px] text-[#9F1239]">
+            {bridgeError} Start the bridge with the commands in docs/DEMO.md.
+          </p>
+        )}
+
+        <main className="grid grid-cols-1 gap-4 xl:grid-cols-[3fr_2fr]">
+          <div className="min-w-0 xl:col-start-2 xl:row-start-1">
+            <Workbench
+              busy={busy}
+              preview={preview}
+              previewPlan={previewPlan}
+              confirmedToken={confirmedToken}
+              last={last}
+              onList={() => void run<Project[]>('list_projects', 'list-projects', {})}
+              onStatus={() => void run<Snapshot>('get_project_status', 'get-status', { project_key: project })}
+              onPreview={() => void onPreview()}
+              onConfirm={() => preview && void confirm(preview.approval_token)}
+              onReconfirm={() => confirmedToken && void confirm(confirmedToken)}
+            />
+          </div>
+          <section
+            aria-label="Architecture graph"
+            className="min-w-0 overflow-hidden rounded-lg border border-border bg-canvas shadow-card sm:h-[400px] xl:col-start-1 xl:row-start-1 xl:h-auto xl:min-h-[520px]"
+          >
+            <Graph steps={steps} revealed={revealed} />
+          </section>
+        </main>
+
+        <Inspector runs={runs} state={state} />
+      </div>
+
+      {view === 'how-it-works' && (
+        <HowItWorks
+          onTryDemo={() => {
+            openView('demo')
+            demoToggle.current?.focus()
+          }}
+        />
       )}
-
-      <main className="grid grid-cols-1 gap-4 xl:grid-cols-[3fr_2fr]">
-        <div className="min-w-0 xl:col-start-2 xl:row-start-1">
-          <Workbench
-            busy={busy}
-            preview={preview}
-            previewPlan={previewPlan}
-            confirmedToken={confirmedToken}
-            last={last}
-            onList={() => void run<Project[]>('list_projects', 'list-projects', {})}
-            onStatus={() => void run<Snapshot>('get_project_status', 'get-status', { project_key: project })}
-            onPreview={() => void onPreview()}
-            onConfirm={() => preview && void confirm(preview.approval_token)}
-            onReconfirm={() => confirmedToken && void confirm(confirmedToken)}
-          />
-        </div>
-        <section
-          aria-label="Architecture graph"
-          className="min-w-0 overflow-hidden rounded-lg border border-border bg-canvas shadow-card sm:h-[400px] xl:col-start-1 xl:row-start-1 xl:h-auto xl:min-h-[520px]"
-        >
-          <Graph steps={steps} revealed={revealed} />
-        </section>
-      </main>
-
-      <Inspector runs={runs} state={state} />
     </div>
   )
 }
