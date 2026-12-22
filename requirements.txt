@@ -1,4 +1,5 @@
-# Vercel's Python runtime installs this for api/index.py (the demo bridge).
-# The bridge imports src/project_status directly and needs only these.
+# Vercel installs dependencies from pyproject.toml, not this file.
+# Kept in sync with it for pip environments that run only api/index.py (the
+# demo bridge), which imports src/project_status directly and needs only these.
 fastapi>=0.115,<1
 pydantic>=2.7,<3
