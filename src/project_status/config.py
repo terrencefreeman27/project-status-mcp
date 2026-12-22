@@ -17,12 +17,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dotenv import load_dotenv
 
 from project_status.errors import ConfigError
-from project_status.keys import is_project_key
+from project_status.keys import is_github_repo, is_project_key
 
 
 class Mode(StrEnum):
     DEMO = "demo"
     LIVE = "live"
+
+
+class TrackerKind(StrEnum):
+    """Which tracker live mode reads. Demo mode always uses the sample one."""
+
+    JIRA = "jira"
+    GITHUB = "github"
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,11 @@ class Settings:
     blocked_statuses: tuple[str, ...] = ("Blocked",)
     sheets_tab_name: str = "Status Log"
     db_path: str = "./data/approvals.sqlite3"
+    tracker: TrackerKind = TrackerKind.JIRA
+    github_repos: tuple[str, ...] = ()
+    github_token: str | None = None
+    github_blocked_labels: tuple[str, ...] = ("blocked",)
+    github_in_progress_labels: tuple[str, ...] = ("in-progress", "in progress")
 
     def __repr__(self) -> str:
         return (
@@ -58,7 +70,12 @@ class Settings:
             f"slack_channel_id={self.slack_channel_id!r}, "
             f"blocked_statuses={self.blocked_statuses!r}, "
             f"sheets_tab_name={self.sheets_tab_name!r}, "
-            f"db_path={self.db_path!r})"
+            f"db_path={self.db_path!r}, "
+            f"tracker={self.tracker.value!r}, "
+            f"github_repos={self.github_repos!r}, "
+            f"github_token={_presence(self.github_token)}, "
+            f"github_blocked_labels={self.github_blocked_labels!r}, "
+            f"github_in_progress_labels={self.github_in_progress_labels!r})"
         )
 
 
@@ -82,7 +99,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         mode=mode,
         timezone=_timezone(source),
         approval_ttl_seconds=_ttl(source),
-        project_keys=_project_keys(source),
+        project_keys=_names(source, "JIRA_PROJECT_KEYS"),
         jira_base_url=_clean(source, "JIRA_BASE_URL"),
         jira_email=_clean(source, "JIRA_EMAIL"),
         jira_api_token=_clean(source, "JIRA_API_TOKEN"),
@@ -90,9 +107,16 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         sheets_spreadsheet_id=_clean(source, "SHEETS_SPREADSHEET_ID"),
         slack_bot_token=_clean(source, "SLACK_BOT_TOKEN"),
         slack_channel_id=_clean(source, "SLACK_CHANNEL_ID"),
-        blocked_statuses=_blocked_statuses(source),
+        blocked_statuses=_names(source, "JIRA_BLOCKED_STATUSES", ("Blocked",)),
         sheets_tab_name=_tab_name(source),
         db_path=_db_path(source),
+        tracker=_tracker(source),
+        github_repos=_names(source, "GITHUB_REPOS"),
+        github_token=_clean(source, "GITHUB_TOKEN"),
+        github_blocked_labels=_names(source, "GITHUB_BLOCKED_LABELS", ("blocked",)),
+        github_in_progress_labels=_names(
+            source, "GITHUB_IN_PROGRESS_LABELS", ("in-progress", "in progress")
+        ),
     )
     if settings.mode is Mode.LIVE:
         require_live_settings(settings)
@@ -112,10 +136,14 @@ def require_live_settings(settings: Settings) -> None:
 
 def _live_problems(settings: Settings) -> list[str]:
     problems: list[str] = []
-    _check_https_url(problems, "JIRA_BASE_URL", settings.jira_base_url)
-    _check_email(problems, "JIRA_EMAIL", settings.jira_email)
-    _check_present(problems, "JIRA_API_TOKEN", settings.jira_api_token)
-    _check_project_keys(problems, settings.project_keys)
+    if settings.tracker is TrackerKind.GITHUB:
+        _check_github_repos(problems, settings.github_repos)
+        _check_github_token(problems, settings.github_token)
+    else:
+        _check_https_url(problems, "JIRA_BASE_URL", settings.jira_base_url)
+        _check_email(problems, "JIRA_EMAIL", settings.jira_email)
+        _check_present(problems, "JIRA_API_TOKEN", settings.jira_api_token)
+        _check_project_keys(problems, settings.project_keys)
     _check_service_account(problems, settings.google_service_account_file)
     _check_present(problems, "SHEETS_SPREADSHEET_ID", settings.sheets_spreadsheet_id)
     _check_slack_token(problems, settings.slack_bot_token)
@@ -168,6 +196,23 @@ def _check_project_keys(problems: list[str], keys: tuple[str, ...]) -> None:
         problems.append("JIRA_PROJECT_KEYS has a key that is not an uppercase project key.")
 
 
+def _check_github_repos(problems: list[str], repos: tuple[str, ...]) -> None:
+    if not repos:
+        problems.append("GITHUB_REPOS is missing.")
+        return
+    # GitHub ignores case in both names.
+    if len(repos) != len({repo.casefold() for repo in repos}):
+        problems.append("GITHUB_REPOS lists a repository more than once.")
+    if any(not is_github_repo(repo) for repo in repos):
+        problems.append("GITHUB_REPOS has an entry that is not owner/repo.")
+
+
+def _check_github_token(problems: list[str], value: str | None) -> None:
+    """Optional. httpx would put a character it cannot send, with the token, in its error."""
+    if value and not all("!" <= char <= "~" for char in value):
+        problems.append("GITHUB_TOKEN has a space or a character that cannot be sent.")
+
+
 def _check_slack_token(problems: list[str], value: str | None) -> None:
     if not value:
         problems.append("SLACK_BOT_TOKEN is missing.")
@@ -201,6 +246,14 @@ def _mode(source: Mapping[str, str]) -> Mode:
         raise ConfigError("STATUS_MODE must be demo or live.") from None
 
 
+def _tracker(source: Mapping[str, str]) -> TrackerKind:
+    raw = (_clean(source, "STATUS_TRACKER") or "jira").lower()
+    try:
+        return TrackerKind(raw)
+    except ValueError:
+        raise ConfigError("STATUS_TRACKER must be jira or github.") from None
+
+
 def _timezone(source: Mapping[str, str]) -> ZoneInfo:
     name = _clean(source, "STATUS_TIMEZONE") or "UTC"
     try:
@@ -230,19 +283,12 @@ def _db_path(source: Mapping[str, str]) -> str:
     return _clean(source, "STATUS_DB_PATH") or "./data/approvals.sqlite3"
 
 
-def _blocked_statuses(source: Mapping[str, str]) -> tuple[str, ...]:
-    raw = _clean(source, "JIRA_BLOCKED_STATUSES")
-    if raw is None:
-        return ("Blocked",)
-    names = tuple(part.strip() for part in raw.split(",") if part.strip())
-    return names or ("Blocked",)
-
-
-def _project_keys(source: Mapping[str, str]) -> tuple[str, ...]:
-    raw = _clean(source, "JIRA_PROJECT_KEYS")
-    if raw is None:
-        return ()
-    return tuple(part.strip() for part in raw.split(",") if part.strip())
+def _names(
+    source: Mapping[str, str], name: str, default: tuple[str, ...] = ()
+) -> tuple[str, ...]:
+    """A comma-separated list. No names means the default."""
+    raw = _clean(source, name) or ""
+    return tuple(part.strip() for part in raw.split(",") if part.strip()) or default
 
 
 def _clean(source: Mapping[str, str], name: str) -> str | None:

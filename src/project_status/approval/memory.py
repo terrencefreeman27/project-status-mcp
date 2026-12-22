@@ -16,7 +16,6 @@ import secrets
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
 
 from project_status.approval.store import (
     ALREADY_APPLIED,
@@ -27,19 +26,15 @@ from project_status.approval.store import (
     UNKNOWN,
     WRONG_OUTCOME,
     WRONG_RESULT,
+    ApprovalPhase,
+    ApprovalRecord,
+    record_order,
 )
 from project_status.domain.models import ActionPlan, ConfirmOutcome, ConfirmResult, require_aware
 from project_status.errors import PlanClosed, PlanExpired, PlanInProgress, PlanNotFound
 
 
-class _Phase(StrEnum):
-    PENDING = "pending"
-    EXECUTING = "executing"
-    COMPLETED = "completed"
-    PARTIAL = "partial"
-
-
-_FINISHED = frozenset({_Phase.COMPLETED, _Phase.PARTIAL})
+_FINISHED = frozenset({ApprovalPhase.COMPLETED, ApprovalPhase.PARTIAL})
 
 
 @dataclass
@@ -47,7 +42,7 @@ class _StoredPlan:
     """One token's plan. Only InMemoryApprovalStore writes `phase` and `result`."""
 
     plan: ActionPlan
-    phase: _Phase
+    phase: ApprovalPhase
     result: ConfirmResult | None = None
 
 
@@ -65,7 +60,7 @@ class InMemoryApprovalStore:
         """Store `plan` as pending and return a new token."""
         with self._lock:
             token = self._allocate_token()
-            self._plans[token] = _StoredPlan(plan=plan, phase=_Phase.PENDING)
+            self._plans[token] = _StoredPlan(plan=plan, phase=ApprovalPhase.PENDING)
             return token
 
     def recall(self, token: str) -> ConfirmResult | None:
@@ -85,22 +80,22 @@ class InMemoryApprovalStore:
             stored = self._plans.get(token)
             if stored is None:
                 raise PlanNotFound(UNKNOWN)
-            if stored.phase is _Phase.EXECUTING:
+            if stored.phase is ApprovalPhase.EXECUTING:
                 raise PlanInProgress(IN_PROGRESS)
             if stored.phase in _FINISHED:
                 raise PlanClosed(ALREADY_APPLIED)
             if aware >= stored.plan.expires_at:
                 raise PlanExpired(EXPIRED)
-            stored.phase = _Phase.EXECUTING
+            stored.phase = ApprovalPhase.EXECUTING
             return stored.plan
 
     def complete(self, token: str, result: ConfirmResult) -> None:
         """Record full success. The token must be executing."""
-        self._finish(token, result, _Phase.COMPLETED, ConfirmOutcome.COMPLETED)
+        self._finish(token, result, ApprovalPhase.COMPLETED, ConfirmOutcome.COMPLETED)
 
     def close_partial(self, token: str, result: ConfirmResult) -> None:
         """Record a partial write. The token must be executing, and it will not run again."""
-        self._finish(token, result, _Phase.PARTIAL, ConfirmOutcome.PARTIAL)
+        self._finish(token, result, ApprovalPhase.PARTIAL, ConfirmOutcome.PARTIAL)
 
     def release(self, token: str) -> None:
         """Return an executing plan to pending.
@@ -109,20 +104,31 @@ class InMemoryApprovalStore:
         """
         with self._lock:
             stored = self._require(token)
-            if stored.phase is not _Phase.EXECUTING:
+            if stored.phase is not ApprovalPhase.EXECUTING:
                 raise PlanClosed(NOT_RELEASABLE)
-            stored.phase = _Phase.PENDING
+            stored.phase = ApprovalPhase.PENDING
+
+    def list_records(self) -> list[ApprovalRecord]:
+        """Every stored plan, oldest first."""
+        with self._lock:
+            records = [_record(token, stored) for token, stored in self._plans.items()]
+        return sorted(records, key=record_order)
+
+    def get_record(self, token: str) -> ApprovalRecord:
+        """One stored plan in any phase."""
+        with self._lock:
+            return _record(token, self._require(token))
 
     def _finish(
         self,
         token: str,
         result: ConfirmResult,
-        phase: _Phase,
+        phase: ApprovalPhase,
         outcome: ConfirmOutcome,
     ) -> None:
         with self._lock:
             stored = self._require(token)
-            if stored.phase is not _Phase.EXECUTING:
+            if stored.phase is not ApprovalPhase.EXECUTING:
                 raise PlanClosed(NOT_IN_PROGRESS)
             if result.approval_token != token:
                 raise PlanClosed(WRONG_RESULT)
@@ -149,7 +155,7 @@ class InMemoryApprovalStore:
         """Rebuild a store from `export` output. A finished plan must carry its result."""
         store = cls()
         for token, phase, plan, result in entries:
-            parsed = _Phase(phase)
+            parsed = ApprovalPhase(phase)
             if (parsed in _FINISHED) != (result is not None):
                 raise ValueError("Only a finished plan carries a result.")
             store._plans[token] = _StoredPlan(plan=plan, phase=parsed, result=result)
@@ -169,3 +175,9 @@ class InMemoryApprovalStore:
             if token not in self._plans:
                 return token
         raise RuntimeError("Could not allocate an approval token.")
+
+
+def _record(token: str, stored: _StoredPlan) -> ApprovalRecord:
+    return ApprovalRecord(
+        token=token, phase=stored.phase, plan=stored.plan, result=stored.result
+    )

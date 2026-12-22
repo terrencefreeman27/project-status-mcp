@@ -368,6 +368,7 @@ def test_env_example_lists_every_variable_once():
     text = Path(".env.example").read_text(encoding="utf-8")
     names = (
         "STATUS_MODE",
+        "STATUS_TRACKER",
         "STATUS_TIMEZONE",
         "STATUS_APPROVAL_TTL_SECONDS",
         "STATUS_DB_PATH",
@@ -376,6 +377,10 @@ def test_env_example_lists_every_variable_once():
         "JIRA_API_TOKEN",
         "JIRA_PROJECT_KEYS",
         "JIRA_BLOCKED_STATUSES",
+        "GITHUB_REPOS",
+        "GITHUB_TOKEN",
+        "GITHUB_BLOCKED_LABELS",
+        "GITHUB_IN_PROGRESS_LABELS",
         "GOOGLE_SERVICE_ACCOUNT_FILE",
         "SHEETS_SPREADSHEET_ID",
         "SHEETS_TAB_NAME",

@@ -2,6 +2,12 @@
 
 from project_status.approval.memory import InMemoryApprovalStore
 from project_status.approval.sqlite import SqliteApprovalStore
-from project_status.approval.store import ApprovalStore
+from project_status.approval.store import ApprovalPhase, ApprovalRecord, ApprovalStore
 
-__all__ = ["ApprovalStore", "InMemoryApprovalStore", "SqliteApprovalStore"]
+__all__ = [
+    "ApprovalPhase",
+    "ApprovalRecord",
+    "ApprovalStore",
+    "InMemoryApprovalStore",
+    "SqliteApprovalStore",
+]

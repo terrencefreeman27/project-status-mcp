@@ -1,6 +1,6 @@
 # Architecture
 
-This document is the design for the whole server. The code answers "where are we?" and can preview and confirm a weekly update. Demo mode uses sample data. Live mode reads Jira, appends to Google Sheets, posts to Slack, and stores approval plans in SQLite.
+This document is the design for the whole server. The code answers "where are we?" and can preview and confirm a weekly update. Demo mode uses sample data. Live mode reads Jira or GitHub Issues, appends to Google Sheets, posts to Slack, and stores approval plans in SQLite.
 
 The server lets an assistant answer "where are we?" for a project and prepare the weekly status update. It reads work from a tracker. It does not log that update or post it to chat until a person has approved a preview. The preview is a stored plan. Confirm runs that plan and no other.
 
@@ -12,7 +12,7 @@ Pydantic comes with the SDK. Domain objects that cross the tool boundary are pyd
 
 ## Chosen shape
 
-Each piece of state has one owner. Each task has one function. The assistant sees four tools and does not see Jira, Sheets, or Slack.
+Each piece of state has one owner. Each task has one function. The assistant sees four tools, three read-only resources, and two prompts. It does not see the tracker, Sheets, or Slack.
 
 | Owner | What it alone is allowed to do |
 | --- | --- |
@@ -23,7 +23,8 @@ Each piece of state has one owner. Each task has one function. The assistant see
 | `ports.StatusLog` implementation | Hold the spreadsheet client and append a finished row. |
 | `ports.Chat` implementation | Hold the chat client and post finished text. |
 | `approval.ApprovalStore` | Create tokens and move plans through their states. |
-| `services.read` | Answer "which projects?" and "where are we?". |
+| `services.read` | Answer "which projects?", "where are we?", and "which plans are stored?". |
+| `prompts` | Hold the words of the MCP prompts. |
 | `services.update` | Build a plan, or run a plan already stored. |
 | `wiring.build_app` | Choose demo or live implementations and read the clock. |
 
@@ -83,7 +84,7 @@ A `ProjectSession` would own the three clients, a cache of the last fetch, and t
 
 The session would be three owners at once: credentials, cached items, and the pending plan. A refresh and a draft could both write the cache, so the numbers that got approved would depend on which one ran last. Counting could not be tested without the clients. Replacing Slack with Teams would mean editing the session.
 
-Reads as MCP resources (`status://project/{key}`) were also set aside for the main path. The assistants this is for call tools reliably; a resource cannot carry the preview token. A resource that mirrors `get_project_status` can be added later. It must call the same service function, not a second copy of the counting rules.
+Reads as MCP resources (`status://project/{key}`) were also set aside for the main path. The assistants this is for call tools reliably; a resource cannot carry the preview token. The resources that exist now list projects and stored plans, beside the tools and not instead of them. A resource that mirrors `get_project_status` can be added later. It must call the same service function, not a second copy of the counting rules.
 
 ## MCP tools
 
@@ -102,7 +103,7 @@ Hints (`ToolAnnotations`) tell a well-behaved client how to treat a tool. They a
 
 Server instructions:
 
-> Answers where a project stands, and prepares the weekly status update. `list_projects` and `get_project_status` only read. To log or post an update, call `preview_status_update`, show the returned plan to the person, and call `confirm_action` only after they approve that token. Never invent counts. Never post or log without `confirm_action`. If confirm says the preview is already being applied, call `confirm_action` again with the same token. Do not start a second preview.
+> Answers where a project stands, and prepares the weekly status update. `list_projects` and `get_project_status` only read. To log or post an update, call `preview_status_update`, show the returned plan to the person, and call `confirm_action` only after they approve that token. Never invent counts. Never post or log without `confirm_action`. If confirm says the preview is already being applied, call `confirm_action` again with the same token. Do not start a second preview. The `status://` resources only read. A pending token listed there is not an approval.
 
 ### `list_projects`
 
@@ -110,7 +111,7 @@ No inputs.
 
 Returns a list of `Project`: `key`, `name`, `url`.
 
-In live mode this is the allowlist from `JIRA_PROJECT_KEYS`, not every project the account can see. An unknown key later fails with `project_not_found` and tells the model to call `list_projects`.
+In live mode this is the allowlist from `JIRA_PROJECT_KEYS` or `GITHUB_REPOS`, not every project the account can see. An unknown key later fails with `project_not_found` and tells the model to call `list_projects`.
 
 ### `get_project_status`
 
@@ -144,6 +145,22 @@ Returns a `Preview`: `approval_token`, `expires_at`, and the `ActionPlan` (snaps
 Returns a `ConfirmResult`: the token, an outcome of `completed` or `partial`, and one result per action that was attempted (`kind`, `ok`, `detail`).
 
 A repeat call for a finished token returns the same result and does not write. There is no argument for a new note, a new channel, or fresh counts.
+
+## MCP resources and prompts
+
+| Resource | Service function | JSON |
+| --- | --- | --- |
+| `status://projects` | `read.list_projects` | `Project` objects, sorted by key |
+| `status://approvals` | `read.list_approvals` | `token`, `phase`, `project_key`, `week_start`, `week_end`, `expires_at`, `outcome`, sorted by `created_at` then token |
+| `status://audit/{token}` | `read.get_approval` | `token`, `phase`, `plan`, `result` |
+
+Resources use `ApprovalStore.list_records` and `get_record`, which only read. They do not claim, expire, or close a plan. `phase` is the stored phase, so an expired plan that was never confirmed still reads `pending`. Compare `expires_at`. Keys are sorted and times are ISO-8601, so the same state gives the same text.
+
+An unknown token is `plan_not_found` with JSON-RPC code `-32602`. Other expected failures become `ResourceError` with the same `code: message` text the tools use. A SQLite row that no longer parses is left out of the list, counted in the server log without its contents, and is an error when read by token.
+
+`status://approvals` shows pending tokens, and a token is the capability to write. The client on this stdio connection already receives tokens from preview, but the list also includes plans from earlier sessions on the same database. The server instructions say a listed token is not an approval. That is guidance to the model, not a lock.
+
+`weekly-status-brief` and `blocker-escalation` return one user message each. The text is in `prompts.py`. The first tells the assistant to stop after the preview until a person approves. The second tells it to draft only. A prompt does not read the tracker.
 
 ## Domain types
 
@@ -218,9 +235,11 @@ The ports are `Tracker`, `StatusLog`, and `Chat` (`src/project_status/ports/`). 
 
 `Chat.destination_id()` is the channel id. `Chat.post(message)` posts `message.text` only when `message.channel_id` matches. A different channel raises `DestinationMismatch` before any request. Slack also raises `DestinationMismatch` when it refuses the message before accepting it. The receipt is short and safe to show, such as a message timestamp.
 
-The demo package implements the three ports in memory. The Jira package implements the tracker port against Jira Cloud `POST /rest/api/3/search/jql` (enhanced search, `nextPageToken` pages). The Sheets package implements the status-log port against Sheets v4. The Slack package posts the stored text with `chat.postMessage`.
+The demo package implements the three ports in memory. The Jira package implements the tracker port against Jira Cloud `POST /rest/api/3/search/jql` (enhanced search, `nextPageToken` pages). The GitHub package implements the same port against `GET /repos/{owner}/{repo}/issues` (`Link` header pages). The Sheets package implements the status-log port against Sheets v4. The Slack package posts the stored text with `chat.postMessage`.
 
 The Jira adapter maps `statusCategory.key` (`new`, `indeterminate`, `done`) and treats a status name in `JIRA_BLOCKED_STATUSES` or a flagged issue as blocked. The Flagged field id is resolved once from `GET /rest/api/3/field`. Done-in-period follows `resolutiondate`. The Sheets adapter appends `status_log_cells` to the `SHEETS_TAB_NAME` tab with `valueInputOption=RAW`. The Slack adapter escapes `&`, `<`, and `>` in the stored text, then posts that text with link and media unfurls off.
+
+The GitHub adapter makes one search for open issues and one for closed issues updated since the week began, then keeps those whose `closed_at` falls in the week. Pull requests are dropped. A closed issue is done. An open one is blocked, in progress, or to do by its labels, in that order. `milestone.due_on` is read as its UTC date, because GitHub stores the chosen day as a morning UTC instant. The next page is followed only on `api.github.com`, so the token goes nowhere else. More than 20 pages is an error, not a short count. `list_projects` makes no request, because GitHub allows 60 an hour without a token.
 
 ## Preview and approve
 
@@ -274,7 +293,7 @@ The SQLite store records `executing` when `claim` commits, which is before the s
 | `plan_in_progress` | `PlanInProgress` | Confirm is already running for this token. |
 | `plan_closed` | `PlanClosed` | A store operation did not match the state. The service recalls before it claims, so a finished token normally returns the old result instead of this error. |
 | `destination_mismatch` | `DestinationMismatch` | The plan names a spreadsheet or channel this process is not bound to. |
-| `upstream_error` | `UpstreamError` | Jira, Sheets, or Slack failed. The message has the service name and, when we have one, the status code. |
+| `upstream_error` | `UpstreamError` | Jira, GitHub, Sheets, or Slack failed. The message has the service name and, when we have one, the status code. |
 | `config_error` | `ConfigError` | The environment is missing a live setting, or a value is invalid. The message lists variable names. |
 
 When the tools are registered, `StatusError` becomes `ToolError(str(exc))` at that boundary. The model sees `code: message`. A partial confirm is not an error. It is a returned `ConfirmResult`, because a raised `ToolError` would drop the structured result.
@@ -290,21 +309,26 @@ Input that fails the schema (a bad date, a note that is too long once it is a to
 | Variable | Default | Used for |
 | --- | --- | --- |
 | `STATUS_MODE` | `demo` | `demo` or `live`. |
+| `STATUS_TRACKER` | `jira` | `jira` or `github`. Used in live mode only. |
 | `STATUS_TIMEZONE` | `UTC` | Which civil day a timestamp falls on. IANA name. |
 | `STATUS_APPROVAL_TTL_SECONDS` | `1800` | Lifetime of a new preview. Whole number, greater than zero. |
 | `STATUS_DB_PATH` | `./data/approvals.sqlite3` | Optional. Live approval plans. Demo mode does not open it. |
 | `JIRA_BASE_URL` | empty | Site, such as `https://example.atlassian.net`. |
 | `JIRA_EMAIL` | empty | Account email for the API token. |
 | `JIRA_API_TOKEN` | empty | Jira Cloud API token. |
-| `JIRA_PROJECT_KEYS` | empty | Comma-separated allowlist. Live mode requires one or more. |
+| `JIRA_PROJECT_KEYS` | empty | Comma-separated allowlist. The Jira tracker requires one or more. |
 | `JIRA_BLOCKED_STATUSES` | `Blocked` | Optional comma-separated status names that mean blocked. |
+| `GITHUB_REPOS` | empty | Comma-separated `owner/repo` allowlist. The GitHub tracker requires one or more. |
+| `GITHUB_TOKEN` | empty | Optional. Sent as a bearer token when set. |
+| `GITHUB_BLOCKED_LABELS` | `blocked` | Optional comma-separated labels that mean blocked. |
+| `GITHUB_IN_PROGRESS_LABELS` | `in-progress,in progress` | Optional comma-separated labels that mean in progress. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | empty | Path to the service-account JSON. The JSON is not pasted into the environment. |
 | `SHEETS_SPREADSHEET_ID` | empty | The one spreadsheet. |
 | `SHEETS_TAB_NAME` | `Status Log` | Optional tab that receives the rows. |
 | `SLACK_BOT_TOKEN` | empty | Bot token. |
 | `SLACK_CHANNEL_ID` | empty | The one channel. |
 
-Empty strings count as missing. Live mode checks every Jira, Sheets, and Slack variable before any adapter is constructed and before any network call. One error lists every problem, each by variable name: missing values, a Jira URL that is not `https`, an email that does not look like an email, duplicate project keys, a Slack token that does not start with `xoxb-`, and a Google credential path that is missing or not a JSON object. The error never includes the value. Demo mode does not run these checks, so stray live values are ignored. `repr(Settings)` prints `set` or `missing` for the URL, the email, both tokens, and the service-account path. It does not print their values. Do not log `Settings`, `os.environ`, or request headers. `JIRA_BLOCKED_STATUSES`, `SHEETS_TAB_NAME`, and `STATUS_DB_PATH` are optional. A complete live configuration builds the Jira tracker, the Sheets log, the Slack chat, and the SQLite approval store. Construction does not call Jira, Sheets, or Slack.
+Empty strings count as missing. Live mode checks every variable for the chosen tracker, Sheets, and Slack before any adapter is constructed and before any network call. One error lists every problem, each by variable name: missing values, a Jira URL that is not `https`, an email that does not look like an email, duplicate project keys, a Slack token that does not start with `xoxb-`, and a Google credential path that is missing or not a JSON object. The error never includes the value. Demo mode does not run these checks, so stray live values are ignored. `repr(Settings)` prints `set` or `missing` for the URL, the email, every token, and the service-account path. It does not print their values. Do not log `Settings`, `os.environ`, or request headers. `JIRA_BLOCKED_STATUSES`, `SHEETS_TAB_NAME`, and `STATUS_DB_PATH` are optional. A complete live configuration builds the chosen tracker, the Sheets log, the Slack chat, and the SQLite approval store. Construction does not call any of those services.
 
 The service-account file is the Google credential. The spreadsheet is shared with that account. One spreadsheet and one channel are bound when the app is built. The plan records those ids so confirm can refuse if the process in front of it is bound to something else.
 
@@ -312,7 +336,7 @@ The service-account file is the Google credential. The spreadsheet is shared wit
 
 ## Demo mode
 
-`STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, it builds the Jira tracker, the Sheets log, the Slack chat, and the SQLite store. Construction does not call the network. Confirm still goes through a real preview token, so the habit matches live mode.
+`STATUS_MODE=demo` is the default. `build_app` constructs `DemoTracker`, `DemoStatusLog`, `DemoChat`, and the in-memory approval store. Live mode runs the settings checks first. If those pass, it builds the chosen tracker, the Sheets log, the Slack chat, and the SQLite store. Construction does not call the network. Confirm still goes through a real preview token, so the habit matches live mode.
 
 Sample dates are offsets from the `as_of` instant of the request, in the timezone passed into `DemoTracker`. They are not hard-coded calendar days, so "done this week" still falls in the current week next month. "Due today" uses that same timezone, which is `STATUS_TIMEZONE` and defaults to UTC. The adapter does not call `datetime.now`.
 
@@ -328,7 +352,7 @@ The demo log and the demo chat keep their rows and messages in memory, and they 
 
 ## How time saved will be measured
 
-The method is `docs/TIMING.md`. The README has an empty table for the results. No run has been timed, so that table has no numbers. The protocol:
+The method is `docs/TIMING.md`. That file also has measured server latencies from `scripts/benchmark_timing.py`, which are a different thing. No person's run has been timed, so there is no time-saved number. The protocol:
 
 1. Write the scenario down before timing. One project, one week, and a checklist: the counts match the source, every blocker is named, the spreadsheet row equals the approved plan, the chat text equals the approved plan.
 2. Export the working set first. That export is the source of truth, so the board moving mid-run does not change the score.
@@ -336,7 +360,7 @@ The method is `docs/TIMING.md`. The README has an empty table for the results. N
 4. Assisted path: a fresh assistant session each run, against demo mode or a sandbox project. Same checklist. Five timed runs. The timer starts when the question is sent and stops when `confirm_action` returns `completed`.
 5. Report the median minutes of each path, and the checklist pass count out of five. Do not drop a failed run from the record. A failed checklist is a failed run, not a number to average away.
 
-Do not fill the table with a guess. A failed checklist stays in the record.
+Do not publish a guess. A failed checklist stays in the record.
 
 ## Build plan
 
@@ -353,7 +377,8 @@ Each step is a reviewable change. Later steps should not start early.
 9. **Jira (done).** Tracker implementation, status map, working-set query, allowlist. Tests use saved HTTP fixtures, not a live site.
 10. **Sheets (done).** Status-log implementation that appends `status_log_cells` and checks the spreadsheet id and header before sending. Fixture test, no live sheet.
 11. **Slack (done).** Chat implementation that posts the stored text, escapes Slack control characters, and checks the channel before sending. Fixture test, no live workspace. Live mode builds Jira, Sheets, and Slack and starts.
-12. **Store and docs (done).** SQLite approval store for live mode, the same state tests against both stores, plus restart tests. README, `docs/DEMO.md`, and `docs/TIMING.md`. The timing table has no measured numbers.
+12. **Store and docs (done).** SQLite approval store for live mode, the same state tests against both stores, plus restart tests. README, `docs/DEMO.md`, and `docs/TIMING.md`. No person's run has been timed.
+13. **Resources, prompts, and GitHub Issues (done).** Read-only store queries, three resources, two prompts, the GitHub tracker behind `STATUS_TRACKER`, and a latency benchmark. Tests use mocked HTTP.
 
 ## Possible later
 
@@ -362,7 +387,6 @@ These are out of scope until the plan above is done. They are not started in the
 - Read back recent status-log rows, so a person can check the write without opening the sheet.
 - Fetch one work item by key.
 - Asana as another `Tracker`, Smartsheet as another `StatusLog`, Teams as another `Chat`.
-- An MCP prompt for tone of voice. The counts still come from the snapshot.
 - An MCP resource that mirrors `get_project_status` by calling the same service.
 - Per-project channel and spreadsheet tab.
 - Cap a very long blocker summary in the chat text, and point at the snapshot for the rest.
@@ -377,7 +401,7 @@ Settled:
 - The week is Monday through Sunday. `STATUS_TIMEZONE` chooses the zone and defaults to `UTC`.
 - A half-finished plan is closed. Retrying the missing half means a new preview. The old plan is not resumed.
 - Google auth is a service-account file path. The spreadsheet is shared with that account.
-- Live mode requires every Jira, Sheets, and Slack variable at startup. There is no partial live mode.
+- Live mode requires every variable for the chosen tracker, Sheets, and Slack at startup. There is no partial live mode.
 - A status counts as blocked when its name is in `JIRA_BLOCKED_STATUSES` (default `Blocked`) or the issue is flagged. The Flagged field id is looked up by name once per site.
 - Live approval plans are stored in SQLite. Demo plans stay in memory. One process opens the database file.
 

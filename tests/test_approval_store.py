@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from project_status.approval.memory import InMemoryApprovalStore
 from project_status.approval.sqlite import SqliteApprovalStore
-from project_status.approval.store import ApprovalStore
+from project_status.approval.store import ApprovalPhase, ApprovalStore
 from project_status.domain.models import (
     ActionPlan,
     ActionResult,
@@ -280,6 +280,53 @@ class TestApprovalBehaviour:
         assert first != second
         assert len(first) >= 32
 
+    def test_records_show_every_phase_and_its_result(self, store: ApprovalStore):
+        plan = sample_plan()
+        pending, executing, done, half = (store.put(plan) for _index in range(4))
+        for token in (executing, done, half):
+            store.claim(token, BEFORE)
+        store.complete(done, completed(done))
+        store.close_partial(half, partial(half))
+
+        found = {record.token: record for record in store.list_records()}
+
+        assert {token: record.phase for token, record in found.items()} == {
+            pending: ApprovalPhase.PENDING,
+            executing: ApprovalPhase.EXECUTING,
+            done: ApprovalPhase.COMPLETED,
+            half: ApprovalPhase.PARTIAL,
+        }
+        assert all(record.plan == plan for record in found.values())
+        assert found[pending].result is None
+        assert found[executing].result is None
+        assert found[done].result == completed(done)
+        assert found[half].result == partial(half)
+        for token, record in found.items():
+            assert store.get_record(token) == record
+
+    def test_records_are_oldest_first_then_by_token(self, store: ApprovalStore):
+        newer = sample_plan().model_copy(update={"created_at": AS_OF + timedelta(minutes=1)})
+        last = store.put(newer)
+        tied = [store.put(sample_plan()) for _index in range(5)]
+
+        assert [record.token for record in store.list_records()] == [*sorted(tied), last]
+
+    def test_reading_records_does_not_change_a_plan(self, store: ApprovalStore):
+        token = store.put(sample_plan())
+        before = store.list_records()
+        store.get_record(token)
+
+        assert store.list_records() == before
+        assert store.claim(token, BEFORE) == sample_plan()
+
+    def test_an_unknown_record_is_not_found_and_an_empty_store_lists_nothing(
+        self, store: ApprovalStore
+    ):
+        assert store.list_records() == []
+        with pytest.raises(PlanNotFound) as caught:
+            store.get_record("missing-token")
+        assert "missing-token" not in str(caught.value)
+
 
 def test_a_restart_keeps_a_pending_plan_and_closes_an_executing_one(tmp_path: Path):
     path = tmp_path / "approvals.sqlite3"
@@ -356,6 +403,11 @@ def test_an_unreadable_executing_plan_is_closed_without_its_json(tmp_path: Path)
     assert secret not in kept.results[0].detail
     with pytest.raises(PlanClosed):
         second.claim("broken-token", BEFORE)
+
+    assert [record.token for record in second.list_records()] == [good]
+    with pytest.raises(PlanClosed, match="cannot be read") as caught:
+        second.get_record("broken-token")
+    assert secret not in str(caught.value)
 
 
 def test_a_restart_replays_a_finished_plan_after_it_expires(tmp_path: Path):

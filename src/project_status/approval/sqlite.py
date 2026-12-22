@@ -11,6 +11,7 @@ to a process that stopped mid-confirm. They become `partial` and are never
 run again. Run one server process per database file.
 """
 
+import logging
 import os
 import secrets
 import sqlite3
@@ -25,8 +26,11 @@ from project_status.approval.store import (
     NOT_IN_PROGRESS,
     NOT_RELEASABLE,
     UNKNOWN,
+    UNREADABLE,
     WRONG_OUTCOME,
     WRONG_RESULT,
+    ApprovalRecord,
+    record_order,
 )
 from project_status.domain.models import (
     ActionPlan,
@@ -38,6 +42,8 @@ from project_status.domain.models import (
     require_aware,
 )
 from project_status.errors import ConfigError, PlanClosed, PlanExpired, PlanInProgress, PlanNotFound
+
+logger = logging.getLogger(__name__)
 
 _FINISHED = frozenset({"completed", "partial"})
 
@@ -177,6 +183,32 @@ class SqliteApprovalStore:
                 self._rollback()
                 raise
 
+    def list_records(self) -> list[ApprovalRecord]:
+        """Every readable plan, oldest first. A row that will not parse is left out."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT token, state, plan_json, result_json FROM approvals"
+            ).fetchall()
+        parsed = [_record(row) for row in rows]
+        records = [record for record in parsed if record is not None]
+        if len(records) != len(rows):
+            logger.warning("Stored plans that cannot be read: %d.", len(rows) - len(records))
+        return sorted(records, key=record_order)
+
+    def get_record(self, token: str) -> ApprovalRecord:
+        """One stored plan in any phase."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT token, state, plan_json, result_json FROM approvals WHERE token = ?",
+                (token,),
+            ).fetchone()
+        if row is None:
+            raise PlanNotFound(UNKNOWN)
+        record = _record(row)
+        if record is None:
+            raise PlanClosed(UNREADABLE)
+        return record
+
     def _finish(
         self,
         token: str,
@@ -278,6 +310,20 @@ class SqliteApprovalStore:
         if state == "pending" and expires_at <= stamp:
             return PlanExpired(EXPIRED)
         return PlanClosed(NOT_IN_PROGRESS)
+
+
+def _record(row: tuple[str, str, str, str | None]) -> ApprovalRecord | None:
+    """The row as a record, or None. The parse error would repeat the stored text."""
+    token, state, plan_json, result_json = row
+    try:
+        return ApprovalRecord(
+            token=token,
+            phase=state,
+            plan=ActionPlan.model_validate_json(plan_json),
+            result=ConfirmResult.model_validate_json(result_json) if result_json else None,
+        )
+    except ValueError:
+        return None
 
 
 def _stamp(value: datetime) -> str:

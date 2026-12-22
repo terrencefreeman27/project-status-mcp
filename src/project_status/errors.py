@@ -58,7 +58,7 @@ class DestinationMismatch(StatusError):
 
 
 class UpstreamError(StatusError):
-    """Jira, Sheets, or Slack failed.
+    """The tracker, Sheets, or Slack failed.
 
     The message is only the service name and the HTTP status code.
     It never includes a response body or a token.

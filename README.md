@@ -1,6 +1,6 @@
 # Project status
 
-An assistant can say where a project stands, and it can prepare the weekly status update. The update is not written anywhere until a person has seen the exact plan and approved it. The same four tools run on sample data with no accounts, or against Jira, Google Sheets, and Slack.
+An assistant can say where a project stands, and it can prepare the weekly status update. The update is not written anywhere until a person has seen the exact plan and approved it. The same four tools run on sample data with no accounts, or against Jira or GitHub Issues, Google Sheets, and Slack.
 
 ```mermaid
 flowchart LR
@@ -23,6 +23,7 @@ flowchart LR
   subgraph adapters [Adapters]
     demo[Demo memory]
     jira[Jira]
+    github[GitHub Issues]
     sheets[Google Sheets]
     slack[Slack]
     sqlite[SQLite]
@@ -38,6 +39,7 @@ flowchart LR
   updateSvc --> store
   tracker --> demo
   tracker --> jira
+  tracker --> github
   log --> demo
   log --> sheets
   chat --> demo
@@ -46,7 +48,7 @@ flowchart LR
   store --> sqlite
 ```
 
-Demo mode uses the memory adapters. Live mode uses Jira, Sheets, Slack, and the SQLite store. The tools do not change.
+Demo mode uses the memory adapters. Live mode uses Jira or GitHub Issues, Sheets, Slack, and the SQLite store. The tools do not change.
 
 ## The four tools
 
@@ -58,6 +60,25 @@ Demo mode uses the memory adapters. Live mode uses Jira, Sheets, Slack, and the 
 | `confirm_action` | Runs the stored plan, or returns the result already stored. The only argument is the token. |
 
 Reads do not need approval. A write is always preview, then confirm.
+
+## Resources and prompts
+
+Resources only read. Each returns JSON with sorted keys, so the same state gives the same text.
+
+| Resource | What it returns |
+| --- | --- |
+| `status://projects` | The projects, sorted by key. |
+| `status://approvals` | Every stored plan, oldest first: token, phase, project, week, expiry, and the outcome once it is finished. |
+| `status://audit/{token}` | The stored plan and result for one token. An unknown token is an error. |
+
+A pending token in `status://approvals` is waiting for a person. Listing it does not approve it.
+
+| Prompt | What it asks for |
+| --- | --- |
+| `weekly-status-brief` | A summary, then a preview, then a stop until a person approves. |
+| `blocker-escalation` | A draft message about blocked and overdue items. Nothing is posted. |
+
+Both take `project_key` and an optional `week_of` (`YYYY-MM-DD`).
 
 ## Preview and confirm
 
@@ -112,7 +133,7 @@ A browser version of the same demo runs the real services through a small FastAP
 
 ## Live setup
 
-Copy `.env.example` to `.env` in the directory you use as `cwd`. Set `STATUS_MODE=live`. Fill in every Jira, Sheets, and Slack value. Startup checks those values and does not call the services. The first real read or confirm does.
+Copy `.env.example` to `.env` in the directory you use as `cwd`. Set `STATUS_MODE=live`. Choose the tracker with `STATUS_TRACKER`, then fill in every value for that tracker, Sheets, and Slack. Startup checks those values and does not call the services. The first real read or confirm does.
 
 One process should use a given `STATUS_DB_PATH`. A second process would treat the first process's in-flight confirm as interrupted.
 
@@ -123,6 +144,17 @@ One process should use a given `STATUS_DB_PATH`. A second process would treat th
 3. Set `JIRA_EMAIL` to the Atlassian account email, and `JIRA_API_TOKEN` to the token.
 4. Set `JIRA_PROJECT_KEYS` to the project keys this server may read, separated by commas.
 5. Optional: `JIRA_BLOCKED_STATUSES` lists status names that mean blocked. The default is `Blocked`. An issue is also blocked when its Flagged field is set. The field id is looked up by the name Flagged on that site. A resolved issue stays done even if it is flagged. The flag's reason is the option value, except the literal Impediment.
+
+### GitHub Issues
+
+Use this instead of Jira. It reads GitHub's REST API, which is free.
+
+1. Set `STATUS_TRACKER=github`. The Jira values are then not needed.
+2. Set `GITHUB_REPOS` to `owner/repo` entries separated by commas. Each repository is a project, and `owner/repo` is its key.
+3. Optional: set `GITHUB_TOKEN`. A public repository does not need one, but GitHub allows only 60 requests an hour without it. A status read makes at least two. A private repository needs a token that can read issues.
+4. Optional: `GITHUB_BLOCKED_LABELS` and `GITHUB_IN_PROGRESS_LABELS` list the labels that mean blocked and in progress. Case does not matter.
+
+An issue closed this week is done, whatever its labels or close reason. An open issue is blocked, in progress, or to do, in that order. Pull requests are not counted. The due date is the milestone's. A repository with more than 2,000 open issues and pull requests is refused, not counted short.
 
 ### Google Sheets
 
@@ -146,15 +178,20 @@ One process should use a given `STATUS_DB_PATH`. A second process would treat th
 
 | Variable | Default | Required for live |
 | --- | --- | --- |
-| `STATUS_MODE` | `demo` | Use `live` for Jira, Sheets, and Slack. |
+| `STATUS_MODE` | `demo` | Use `live` for the tracker, Sheets, and Slack. |
+| `STATUS_TRACKER` | `jira` | No. `jira` or `github`. Demo mode does not use it. |
 | `STATUS_TIMEZONE` | `UTC` | No. IANA name. The week is Monday through Sunday in this zone. "Due today" uses this zone, so the default UTC can differ from a local calendar. |
 | `STATUS_APPROVAL_TTL_SECONDS` | `1800` | No. How long a new preview can be confirmed. |
 | `STATUS_DB_PATH` | `./data/approvals.sqlite3` | No. Live plans only. Demo does not open this file. |
-| `JIRA_BASE_URL` | empty | Yes. `https` URL of the site. |
-| `JIRA_EMAIL` | empty | Yes. |
-| `JIRA_API_TOKEN` | empty | Yes. |
-| `JIRA_PROJECT_KEYS` | empty | Yes. Comma-separated allowlist. |
+| `JIRA_BASE_URL` | empty | With `jira`. `https` URL of the site. |
+| `JIRA_EMAIL` | empty | With `jira`. |
+| `JIRA_API_TOKEN` | empty | With `jira`. |
+| `JIRA_PROJECT_KEYS` | empty | With `jira`. Comma-separated allowlist. |
 | `JIRA_BLOCKED_STATUSES` | `Blocked` | No. |
+| `GITHUB_REPOS` | empty | With `github`. Comma-separated `owner/repo` allowlist. |
+| `GITHUB_TOKEN` | empty | No. |
+| `GITHUB_BLOCKED_LABELS` | `blocked` | No. |
+| `GITHUB_IN_PROGRESS_LABELS` | `in-progress,in progress` | No. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | empty | Yes. Path to the JSON key. |
 | `SHEETS_SPREADSHEET_ID` | empty | Yes. |
 | `SHEETS_TAB_NAME` | `Status Log` | No. |
@@ -165,7 +202,7 @@ One process should use a given `STATUS_DB_PATH`. A second process would treat th
 
 ## Adding Asana, Smartsheet, or Teams
 
-Add a new class that implements one port: `Tracker`, `StatusLog`, or `Chat`. Put it under `src/project_status/adapters/`. In `build_app` (`src/project_status/wiring.py`), construct that class on the live branch instead of, or beside, the current one. Leave the four tools and the preview/confirm service as they are. They call the port, not the vendor.
+Add a new class that implements one port: `Tracker`, `StatusLog`, or `Chat`. Put it under `src/project_status/adapters/`. In `src/project_status/wiring.py`, construct that class on the live branch. `STATUS_TRACKER` and `_live_tracker` show how the two trackers share one port. Leave the four tools and the preview/confirm service as they are. They call the port, not the vendor.
 
 ## Testing
 
@@ -174,7 +211,7 @@ Add a new class that implements one port: `Tracker`, `StatusLog`, or `Chat`. Put
 .venv/bin/pytest
 ```
 
-The tests call the tools in process and answer Jira, Sheets, and Slack with saved responses. They do not use the network and they do not need keys. A secret planted in a fixture must not appear in an error, a log line, or a tool result.
+The tests call the tools in process and answer Jira, GitHub, Sheets, and Slack with saved responses. They do not use the network and they do not need keys. A secret planted in a fixture must not appear in an error, a log line, or a tool result.
 
 ## Security
 
@@ -186,13 +223,8 @@ Confirm will not take a note, a channel, or a count from the model. Slack text i
 
 The server is a local stdio process. Do not put it on an open HTTP port. An approval token would then be a bearer credential.
 
-## Measured time saving
+## Timing
 
-No one has timed this yet. The cells below are empty on purpose. Do not fill them with an estimate. The method, the checklist, and a table for five runs are in [docs/TIMING.md](docs/TIMING.md).
+`scripts/benchmark_timing.py` times every tool and resource in demo mode. The measured latencies, the command, and the machine are in [docs/TIMING.md](docs/TIMING.md). They are in-process server times, with no model and no network.
 
-| | Manual minutes | With-tool minutes |
-| --- | --- | --- |
-| Median of five runs | | |
-| Checklist passes out of five | | |
-
-Record a failed checklist as a failed run. Do not drop it to make the median look better.
+No one has timed how many minutes this saves a person. That method is in the same file. Do not quote the latencies as time saved.

@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Literal, Protocol, TypeVar
 
-from project_status.approval.store import ApprovalStore
+from project_status.approval.store import ApprovalRecord, ApprovalStore
 from project_status.domain.models import (
     ActionPlan,
     ChatMessage,
@@ -269,3 +269,15 @@ class TracedApprovalStore:
     def release(self, token: str) -> None:
         self._call("release", lambda: self._inner.release(token), lambda _: "released")
         self._on_phase(token, "released")
+
+    def list_records(self) -> list[ApprovalRecord]:
+        return self._call(
+            "list_records", self._inner.list_records, lambda records: f"{len(records)} plans"
+        )
+
+    def get_record(self, token: str) -> ApprovalRecord:
+        return self._call(
+            "get_record",
+            lambda: self._inner.get_record(token),
+            lambda record: record.phase.value,
+        )

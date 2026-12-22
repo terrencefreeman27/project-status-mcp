@@ -12,9 +12,31 @@ and does not extend it.
 """
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
-from project_status.domain.models import ActionPlan, ConfirmResult
+from project_status.domain.models import ActionPlan, ConfirmResult, FrozenModel
+
+
+class ApprovalPhase(StrEnum):
+    PENDING = "pending"
+    EXECUTING = "executing"
+    COMPLETED = "completed"
+    PARTIAL = "partial"
+
+
+class ApprovalRecord(FrozenModel):
+    """A read-only copy of one stored plan. Changing the store does not change it."""
+
+    token: str
+    phase: ApprovalPhase
+    plan: ActionPlan
+    result: ConfirmResult | None = None
+
+
+def record_order(record: ApprovalRecord) -> tuple[datetime, str]:
+    """Oldest first. The token breaks a tie, so the order never varies."""
+    return (record.plan.created_at, record.token)
 
 
 class ApprovalStore(Protocol):
@@ -60,6 +82,17 @@ class ApprovalStore(Protocol):
         """
         ...
 
+    def list_records(self) -> list[ApprovalRecord]:
+        """Every stored plan in `record_order`. Never changes a plan."""
+        ...
+
+    def get_record(self, token: str) -> ApprovalRecord:
+        """One stored plan in any phase. Never changes it.
+
+        Unknown token raises `PlanNotFound`.
+        """
+        ...
+
 
 UNKNOWN = "No preview matches this token. Run the preview again. Nothing was written."
 EXPIRED = "This preview expired. Run the preview again. Nothing was written."
@@ -71,6 +104,7 @@ IN_PROGRESS = (
 ALREADY_APPLIED = (
     "This preview was already applied. Its result is unchanged, and nothing new was written."
 )
+UNREADABLE = "This preview's stored plan cannot be read. Nothing was changed."
 NOT_IN_PROGRESS = "This preview is not in progress. Nothing new was written."
 WRONG_RESULT = "The result does not belong to this preview. Nothing was written."
 WRONG_OUTCOME = "The result outcome does not match this operation. Nothing was written."

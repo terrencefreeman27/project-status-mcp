@@ -1,24 +1,28 @@
 """MCP server process.
 
 Read tools answer where a project stands. Preview stores a plan.
-Confirm runs that plan and no other.
+Confirm runs that plan and no other. Resources only read. Prompts are text.
 """
 
+import json
 from datetime import date
 from typing import Annotated
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import ConfigDict, Field, ValidationError, create_model
+from pydantic_core import to_jsonable_python
 
+from project_status import prompts
 from project_status.domain.models import ConfirmResult, Preview, Project, StatusSnapshot
-from project_status.errors import StatusError
+from project_status.errors import PlanNotFound, StatusError
 from project_status.services import read as read_services
 from project_status.services import update as update_services
 from project_status.wiring import App, build_app
 
 SERVER_NAME = "project-status"
+_JSON = "application/json"
 
 INSTRUCTIONS = (
     "Answers where a project stands, and prepares the weekly status update. "
@@ -27,7 +31,8 @@ INSTRUCTIONS = (
     "to the person, and call confirm_action only after they approve that token. "
     "Never invent counts. Never post or log without confirm_action. "
     "If confirm says the preview is already being applied, call confirm_action again "
-    "with the same token. Do not start a second preview."
+    "with the same token. Do not start a second preview. "
+    "The status:// resources only read. A pending token listed there is not an approval."
 )
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
@@ -46,7 +51,7 @@ _CONFIRM = ToolAnnotations(
 
 
 def create_server(app: App | None = None) -> MCPServer:
-    """Build the server and register its tools.
+    """Build the server and register its tools, resources, and prompts.
 
     Pass `app` in tests so the clock stays fixed. With no argument, the
     demo app is built from the environment.
@@ -186,7 +191,71 @@ def create_server(app: App | None = None) -> MCPServer:
             raise ToolError(str(exc)) from exc
 
     _forbid_unknown_arguments(mcp, "confirm_action")
+    _register_resources(mcp, resolved)
+    _register_prompts(mcp)
     return mcp
+
+
+def _register_resources(mcp: MCPServer, app: App) -> None:
+    @mcp.resource("status://projects", name="projects", title="Projects", mime_type=_JSON)
+    def projects_resource() -> str:
+        """The projects this server can report on, sorted by key."""
+        try:
+            projects = read_services.list_projects(app.tracker)
+        except (StatusError, ValueError) as exc:
+            raise ResourceError(str(exc)) from exc
+        return _to_json(sorted(projects, key=lambda project: project.key))
+
+    @mcp.resource("status://approvals", name="approvals", title="Approvals", mime_type=_JSON)
+    def approvals_resource() -> str:
+        """Every stored preview and its phase, oldest first.
+
+        A pending token is waiting for a person. Listing it does not approve it.
+        """
+        return _to_json(read_services.list_approvals(app.approvals))
+
+    @mcp.resource(
+        "status://audit/{token}", name="audit", title="Approval audit", mime_type=_JSON
+    )
+    def audit_resource(token: str) -> str:
+        """The stored plan and result for one token. Reading it does not run the plan."""
+        try:
+            return _to_json(read_services.get_approval(app.approvals, token))
+        except PlanNotFound as exc:
+            raise ResourceNotFoundError(str(exc)) from exc
+        except StatusError as exc:
+            raise ResourceError(str(exc)) from exc
+
+
+def _register_prompts(mcp: MCPServer) -> None:
+    @mcp.prompt(name="weekly-status-brief", title="Weekly status brief")
+    def weekly_status_brief(
+        project_key: Annotated[str, Field(description="Project key, such as PORTAL.")],
+        week_of: Annotated[
+            str | None,
+            Field(description="Any date in the week, as YYYY-MM-DD. Omit for this week."),
+        ] = None,
+    ) -> str:
+        """Summarize the week, preview the update, and wait for a person to approve it."""
+        return prompts.weekly_status_brief(project_key, week_of)
+
+    @mcp.prompt(name="blocker-escalation", title="Blocker escalation")
+    def blocker_escalation(
+        project_key: Annotated[str, Field(description="Project key, such as PORTAL.")],
+        week_of: Annotated[
+            str | None,
+            Field(description="Any date in the week, as YYYY-MM-DD. Omit for this week."),
+        ] = None,
+    ) -> str:
+        """Draft an escalation about blocked and overdue work. Nothing is posted."""
+        return prompts.blocker_escalation(project_key, week_of)
+
+
+def _to_json(value: object) -> str:
+    """The same value always gives the same text."""
+    return json.dumps(
+        to_jsonable_python(value), ensure_ascii=False, indent=2, sort_keys=True
+    )
 
 
 def _forbid_unknown_arguments(mcp: MCPServer, name: str) -> None:
